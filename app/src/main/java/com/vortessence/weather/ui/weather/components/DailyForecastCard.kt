@@ -5,19 +5,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,10 +24,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -41,16 +33,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vortessence.weather.core.model.DailyPoint
@@ -61,9 +50,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Interactive swipeable daily forecast combining a scrubbable High/Low ensemble graph
- * (with per-day condition icons, plotted temperature points, and min–max provider bands)
- * and Pixel-Weather-style scannable daily range rows.
+ * Interactive swipeable multi-day forecast graph with High/Low ensemble curves,
+ * min–max provider variation bands, and all days + weather condition icons aligned
+ * directly underneath the x-axis.
  */
 @Composable
 fun DailyForecastCard(
@@ -82,9 +71,6 @@ fun DailyForecastCard(
     val selectedDay = daily[clampedIndex]
     val haptics = LocalHapticFeedback.current
     val locale = LocalLocale.current.platformLocale
-
-    val weekMin = remember(daily) { daily.minOf { it.temperatureMinC.weightedMean } }
-    val weekMax = remember(daily) { daily.maxOf { it.temperatureMaxC.weightedMean } }
 
     val selectDay: (Int) -> Unit = { newIdx ->
         val safe = newIdx.coerceIn(0, daily.lastIndex)
@@ -124,12 +110,6 @@ fun DailyForecastCard(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
-                } else {
-                    Text(
-                        text = "Tap or swipe days",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryContentColor,
-                    )
                 }
             }
 
@@ -195,20 +175,7 @@ fun DailyForecastCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Per-day condition icon + day abbreviation header aligned directly over graph columns
-            DailyIconHeaderStrip(
-                daily = daily,
-                todayDateIso = todayDateIso,
-                selectedIndex = clampedIndex,
-                locale = locale,
-                contentColor = contentColor,
-                secondaryContentColor = secondaryContentColor,
-                onSelectIndex = selectDay,
-            )
-
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Swipeable daily high/low curve with plotted dots, temperature labels, and ensemble bands
             DailyChartCanvas(
@@ -222,12 +189,23 @@ fun DailyForecastCard(
                 onSelectIndex = selectDay,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(152.dp),
+                    .height(160.dp),
+            )
+
+            // All days as tight x-axis labels with weather condition icons directly underneath
+            DailyAxisAndIconStrip(
+                daily = daily,
+                todayDateIso = todayDateIso,
+                selectedIndex = clampedIndex,
+                locale = locale,
+                contentColor = contentColor,
+                secondaryContentColor = secondaryContentColor,
+                onSelectIndex = selectDay,
             )
 
             // Provider spread for selected day's high temperature when multiple providers active
             if (selectedDay.temperatureMaxC.byProvider.size > 1) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 ProviderSpreadStrip(
                     ensemble = selectedDay.temperatureMaxC,
                     formatValue = { UnitFormatter.formatTemperature(it, units.temperature, decimals = 1) },
@@ -235,89 +213,12 @@ fun DailyForecastCard(
                     secondaryContentColor = secondaryContentColor,
                 )
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = contentColor.copy(alpha = 0.12f))
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Scannable Pixel-Weather-style daily rows
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                daily.forEachIndexed { idx, day ->
-                    val isSelected = idx == clampedIndex
-                    Surface(
-                        color = if (isSelected) contentColor.copy(alpha = 0.12f) else Color.Transparent,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectDay(idx) },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = TimeFormatHelper.formatDayLabel(day.localDateIso, todayDateIso, locale),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = contentColor,
-                                modifier = Modifier.width(74.dp),
-                            )
-                            WeatherConditionGlyph(
-                                condition = day.condition,
-                                isDay = true,
-                                size = 22.dp,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            val precipProb = day.precipitationProbabilityMaxPercent?.weightedMean?.roundToInt()
-                            Text(
-                                text = if (precipProb != null && precipProb >= 15) "$precipProb%" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF7CC4FF),
-                                modifier = Modifier.width(34.dp),
-                            )
-                            Text(
-                                text = UnitFormatter.formatTemperature(day.temperatureMinC.weightedMean, units.temperature),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = secondaryContentColor,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                modifier = Modifier.width(40.dp),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(8.dp)
-                                    .padding(horizontal = 6.dp),
-                            ) {
-                                DailyRangeBar(
-                                    dayMin = day.temperatureMinC.weightedMean,
-                                    dayMax = day.temperatureMaxC.weightedMean,
-                                    weekMin = weekMin,
-                                    weekMax = weekMax,
-                                    trackColor = contentColor.copy(alpha = 0.16f),
-                                )
-                            }
-                            Text(
-                                text = UnitFormatter.formatTemperature(day.temperatureMaxC.weightedMean, units.temperature),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = contentColor,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                modifier = Modifier.width(40.dp),
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }
 
 @Composable
-private fun DailyIconHeaderStrip(
+private fun DailyAxisAndIconStrip(
     daily: List<DailyPoint>,
     todayDateIso: String,
     selectedIndex: Int,
@@ -326,26 +227,11 @@ private fun DailyIconHeaderStrip(
     secondaryContentColor: Color,
     onSelectIndex: (Int) -> Unit,
 ) {
-    val count = daily.size
-    val displayIndices = remember(count) {
-        if (count <= 7) (0 until count).toList() else computeAnchorIndices(count, desiredCount = 7)
-    }
-    val density = LocalDensity.current
-    val padPx = with(density) { DAILY_CHART_PAD_DP.toPx() }
-    val slotWidthPx = with(density) { 40.dp.toPx() }
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(42.dp),
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        val totalW = with(density) { maxWidth.toPx() }
-        val chartW = (totalW - (padPx * 2f)).coerceAtLeast(1f)
-        displayIndices.forEach { idx ->
-            val day = daily[idx]
-            val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
-            val cx = padPx + (frac * chartW)
-            val leftPx = (cx - slotWidthPx * 0.5f).coerceIn(0f, (totalW - slotWidthPx).coerceAtLeast(0f))
+        daily.forEachIndexed { idx, day ->
             val isSelected = idx == selectedIndex
             val shortLabel = if (idx == 0) {
                 "Now"
@@ -354,23 +240,23 @@ private fun DailyIconHeaderStrip(
             }
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = if (isSelected) contentColor.copy(alpha = 0.16f) else Color.Transparent,
+                color = if (isSelected) contentColor.copy(alpha = 0.14f) else Color.Transparent,
                 modifier = Modifier
-                    .offset { IntOffset(leftPx.roundToInt(), 0) }
-                    .width(40.dp)
+                    .weight(1f)
                     .clickable { onSelectIndex(idx) },
             ) {
                 Column(
                     modifier = Modifier.padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
                         text = shortLabel,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         color = if (isSelected) contentColor else secondaryContentColor,
                         maxLines = 1,
+                        softWrap = false,
                     )
                     WeatherConditionGlyph(
                         condition = day.condition,
@@ -397,12 +283,10 @@ private fun DailyChartCanvas(
 ) {
     val count = daily.size
     val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val padHPx = with(density) { DAILY_CHART_PAD_DP.toPx() }
     val latestOnSelect by rememberUpdatedState(onSelectIndex)
 
     Canvas(
-        modifier = modifier.pointerInput(count, padHPx) {
+        modifier = modifier.pointerInput(count) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val startX = down.position.x
@@ -413,7 +297,7 @@ private fun DailyChartCanvas(
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull() ?: break
                     if (!change.pressed) {
-                        latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), padHPx, count))
+                        latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), count))
                         break
                     }
                     val dx = change.position.x - startX
@@ -430,39 +314,39 @@ private fun DailyChartCanvas(
                     }
                     if (lockedHorizontal) {
                         change.consume()
-                        latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), padHPx, count))
+                        latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), count))
                     }
                 }
             }
         },
     ) {
         if (count == 0) return@Canvas
-        val padTop = 24.dp.toPx()
-        val padBottom = 24.dp.toPx()
-        val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
-        val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+        val gridPadH = 4.dp.toPx()
+        val axisTopY = 8.dp.toPx()
+        val axisBottomY = size.height - 4.dp.toPx()
+        val curveTop = 22.dp.toPx()
+        val curveBottom = (axisBottomY - 19.dp.toPx()).coerceAtLeast(curveTop + 1f)
+        val curveH = (curveBottom - curveTop).coerceAtLeast(1f)
 
+        // Subtle horizontal grid lines with bottom x-axis tightly aligned to the day labels below
         for (step in 0..2) {
-            val y = padTop + chartH * (step / 2f)
-            drawLine(gridColor, Offset(padHPx, y), Offset(padHPx + chartW, y), 1.2f)
+            val y = axisTopY + (axisBottomY - axisTopY) * (step / 2f)
+            drawLine(gridColor, Offset(gridPadH, y), Offset(size.width - gridPadH, y), 1.2f)
         }
 
         val allVals = daily.flatMap {
             listOf(it.temperatureMinC.min, it.temperatureMaxC.max)
         }
-        val minVal = (allVals.minOrNull() ?: 0.0) - 1.5
-        val maxVal = (allVals.maxOrNull() ?: 10.0) + 1.5
+        val minVal = (allVals.minOrNull() ?: 0.0) - 1.0
+        val maxVal = (allVals.maxOrNull() ?: 10.0) + 1.0
         val span = (maxVal - minVal).coerceAtLeast(2.0)
 
-        fun xFor(index: Int): Float = if (count <= 1) {
-            padHPx + chartW * 0.5f
-        } else {
-            padHPx + (index.toFloat() / (count - 1).toFloat()) * chartW
-        }
+        // Column-centered X aligns every data point directly above its equal-width day column below
+        fun xFor(index: Int): Float = ((index + 0.5f) / count.toFloat()) * size.width
 
         fun yFor(v: Double): Float {
             val norm = ((v - minVal) / span).coerceIn(0.0, 1.0)
-            return padTop + chartH * (1f - norm.toFloat())
+            return curveTop + curveH * (1f - norm.toFloat())
         }
 
         if (count >= 2) {
@@ -521,18 +405,19 @@ private fun DailyChartCanvas(
         val selX = xFor(selectedIndex)
         drawLine(
             color = indicatorColor.copy(alpha = 0.45f),
-            start = Offset(selX, padTop),
-            end = Offset(selX, padTop + chartH),
+            start = Offset(selX, axisTopY),
+            end = Offset(selX, axisBottomY),
             strokeWidth = 2f,
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
         )
 
-        // Plotted points & temperature labels for each day
-        val labelIndices = if (count <= 7) (0 until count).toList() else computeAnchorIndices(count, desiredCount = 7)
-        val normalHiStyle = TextStyle(color = highColor, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-        val activeHiStyle = TextStyle(color = indicatorColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        val normalLoStyle = TextStyle(color = lowColor, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-        val activeLoStyle = TextStyle(color = indicatorColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        // Plotted points & temperature labels for every displayed day
+        val labelFontSize = if (count >= 9) 9.5.sp else 10.sp
+        val activeFontSize = if (count >= 9) 10.5.sp else 11.sp
+        val normalHiStyle = TextStyle(color = highColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)
+        val activeHiStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
+        val normalLoStyle = TextStyle(color = lowColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)
+        val activeLoStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
 
         for (i in 0 until count) {
             val day = daily[i]
@@ -542,74 +427,35 @@ private fun DailyChartCanvas(
             val isSelected = i == selectedIndex
 
             if (isSelected) {
-                drawCircle(highColor.copy(alpha = 0.30f), 12f, Offset(cx, hiY))
-                drawCircle(indicatorColor, 5.5f, Offset(cx, hiY))
-                drawCircle(lowColor.copy(alpha = 0.30f), 12f, Offset(cx, loY))
-                drawCircle(indicatorColor, 5.5f, Offset(cx, loY))
+                drawCircle(highColor.copy(alpha = 0.30f), 11f, Offset(cx, hiY))
+                drawCircle(indicatorColor, 5f, Offset(cx, hiY))
+                drawCircle(lowColor.copy(alpha = 0.30f), 11f, Offset(cx, loY))
+                drawCircle(indicatorColor, 5f, Offset(cx, loY))
             } else {
-                drawCircle(highColor, 4.2f, Offset(cx, hiY))
-                drawCircle(lowColor, 4.2f, Offset(cx, loY))
+                drawCircle(highColor, 3.8f, Offset(cx, hiY))
+                drawCircle(lowColor, 3.8f, Offset(cx, loY))
             }
 
-            if (i in labelIndices) {
-                val hiStr = UnitFormatter.formatTemperature(day.temperatureMaxC.weightedMean, units.temperature)
-                val loStr = UnitFormatter.formatTemperature(day.temperatureMinC.weightedMean, units.temperature)
+            val hiStr = UnitFormatter.formatTemperature(day.temperatureMaxC.weightedMean, units.temperature)
+            val loStr = UnitFormatter.formatTemperature(day.temperatureMinC.weightedMean, units.temperature)
 
-                val hiMeasured = textMeasurer.measure(hiStr, if (isSelected) activeHiStyle else normalHiStyle)
-                val hiTextX = (cx - hiMeasured.size.width * 0.5f)
-                    .coerceIn(2f, (size.width - hiMeasured.size.width - 2f).coerceAtLeast(2f))
-                val hiTextY = (hiY - hiMeasured.size.height - 6.dp.toPx()).coerceAtLeast(1f)
-                drawText(hiMeasured, topLeft = Offset(hiTextX, hiTextY))
+            val hiMeasured = textMeasurer.measure(hiStr, if (isSelected) activeHiStyle else normalHiStyle)
+            val hiTextX = (cx - hiMeasured.size.width * 0.5f)
+                .coerceIn(1f, (size.width - hiMeasured.size.width - 1f).coerceAtLeast(1f))
+            val hiTextY = (hiY - hiMeasured.size.height - 5.dp.toPx()).coerceAtLeast(0f)
+            drawText(hiMeasured, topLeft = Offset(hiTextX, hiTextY))
 
-                val loMeasured = textMeasurer.measure(loStr, if (isSelected) activeLoStyle else normalLoStyle)
-                val loTextX = (cx - loMeasured.size.width * 0.5f)
-                    .coerceIn(2f, (size.width - loMeasured.size.width - 2f).coerceAtLeast(2f))
-                val loTextY = (loY + 6.dp.toPx())
-                    .coerceAtMost((size.height - loMeasured.size.height - 1f).coerceAtLeast(0f))
-                drawText(loMeasured, topLeft = Offset(loTextX, loTextY))
-            }
+            val loMeasured = textMeasurer.measure(loStr, if (isSelected) activeLoStyle else normalLoStyle)
+            val loTextX = (cx - loMeasured.size.width * 0.5f)
+                .coerceIn(1f, (size.width - loMeasured.size.width - 1f).coerceAtLeast(1f))
+            val loTextY = (loY + 5.dp.toPx())
+                .coerceAtMost((axisBottomY - loMeasured.size.height - 1f).coerceAtLeast(0f))
+            drawText(loMeasured, topLeft = Offset(loTextX, loTextY))
         }
     }
 }
 
-@Composable
-private fun DailyRangeBar(
-    dayMin: Double,
-    dayMax: Double,
-    weekMin: Double,
-    weekMax: Double,
-    trackColor: Color,
-) {
-    Canvas(modifier = Modifier.fillMaxWidth().height(8.dp)) {
-        val w = size.width
-        val h = size.height
-        val r = CornerRadius(h / 2f, h / 2f)
-        drawRoundRect(color = trackColor, size = size, cornerRadius = r)
-
-        val span = (weekMax - weekMin).coerceAtLeast(1.0)
-        val startFrac = ((dayMin - weekMin) / span).coerceIn(0.0, 1.0).toFloat()
-        val endFrac = ((dayMax - weekMin) / span).coerceIn(startFrac.toDouble(), 1.0).toFloat()
-        val barLeft = startFrac * w
-        val barWidth = ((endFrac - startFrac) * w).coerceAtLeast(h)
-        val clampedLeft = barLeft.coerceAtMost((w - barWidth).coerceAtLeast(0f))
-
-        drawRoundRect(
-            brush = Brush.horizontalGradient(
-                colors = listOf(Color(0xFF64B5F6), Color(0xFFFFB74D)),
-                startX = clampedLeft,
-                endX = clampedLeft + barWidth,
-            ),
-            topLeft = Offset(clampedLeft, 0f),
-            size = Size(barWidth, h),
-            cornerRadius = r,
-        )
-    }
-}
-
-private val DAILY_CHART_PAD_DP = 22.dp
-
-private fun dailyXToIndex(x: Float, width: Float, padHPx: Float, count: Int): Int {
-    val chartW = width - (padHPx * 2f)
-    if (count <= 1 || chartW <= 0f) return 0
-    return (((x - padHPx) / chartW).coerceIn(0f, 1f) * (count - 1)).roundToInt().coerceIn(0, count - 1)
+private fun dailyXToIndex(x: Float, width: Float, count: Int): Int {
+    if (count <= 1 || width <= 0f) return 0
+    return ((x / width).coerceIn(0f, 0.9999f) * count).toInt().coerceIn(0, count - 1)
 }

@@ -50,7 +50,6 @@ fun RadarPreviewCard(
     tileCache: SlippyTileCache?,
     cardColor: Color,
     contentColor: Color,
-    secondaryContentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -81,23 +80,14 @@ fun RadarPreviewCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(
+                Text(
+                    text = "Rain Radar",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = contentColor,
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "Rain Radar",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = contentColor,
-                    )
-                    Text(
-                        text = "Static precipitation map • Tap to animate",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = secondaryContentColor,
-                    )
-                }
+                )
                 Text(
                     text = "Open →",
                     style = MaterialTheme.typography.labelLarge,

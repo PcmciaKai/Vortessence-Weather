@@ -98,16 +98,37 @@ class MeteorologyMathTest {
             timezoneId = "Europe/Berlin",
         )!!
 
-        // Golden hour starts before sunset (~45-70 min prior in Berlin winter)
-        val goldenStart = data.eveningGoldenHourStartEpochSec
-        assertNotNull("Expected golden hour start in Berlin winter", goldenStart)
-        assertTrue("Golden hour must start before sunset", goldenStart!! < sunset)
-        assertTrue("Golden hour must start after solar noon", goldenStart > noon)
+        // Morning Blue Hour (-12° to -6°) and Morning Golden Hour (-6° to +6°)
+        val astroDawn = data.astronomicalDawnEpochSec
+        val nauticalDawn = data.nauticalDawnEpochSec
+        val civilDawn = data.civilDawnEpochSec
+        val morningGoldenEnd = data.morningGoldenHourEndEpochSec
+        assertNotNull("Expected astronomical dawn in Berlin winter", astroDawn)
+        assertNotNull("Expected nautical dawn (morning blue hour start)", nauticalDawn)
+        assertNotNull("Expected civil dawn (morning blue/golden boundary)", civilDawn)
+        assertNotNull("Expected morning golden hour end (+6°)", morningGoldenEnd)
+        assertTrue(
+            "Expected strict morning sequence: astroDawn < nauticalDawn < civilDawn < sunrise < morningGoldenEnd < noon",
+            astroDawn!! < nauticalDawn!! &&
+                nauticalDawn < civilDawn!! &&
+                civilDawn < sunrise &&
+                sunrise < morningGoldenEnd!! &&
+                morningGoldenEnd < noon,
+        )
 
-        // Fully dark (astronomical dusk -18°) occurs ~1.5-2.5 hours after sunset in Berlin winter
-        val fullDark = data.astronomicalDuskEpochSec
-        assertNotNull("Expected full darkness in Berlin winter", fullDark)
-        assertTrue("Full darkness must occur after sunset", fullDark!! > sunset)
+        // Evening Golden Hour (+6° to -6°), Evening Blue Hour (-6° to -12°), and Full Dark (-18°)
+        val goldenStart = data.eveningGoldenHourStartEpochSec!!
+        val civilDusk = data.civilDuskEpochSec!!
+        val nauticalDusk = data.nauticalDuskEpochSec!!
+        val fullDark = data.astronomicalDuskEpochSec!!
+        assertTrue(
+            "Expected strict evening sequence: noon < goldenStart < sunset < civilDusk < nauticalDusk < fullDark",
+            noon < goldenStart &&
+                goldenStart < sunset &&
+                sunset < civilDusk &&
+                civilDusk < nauticalDusk &&
+                nauticalDusk < fullDark,
+        )
         assertTrue("Full darkness within 3h of sunset", fullDark - sunset in 3600L..10_800L)
 
         // Moonrise or moonset should be computed for a normal day

@@ -552,7 +552,6 @@ private fun WeatherPlacePage(
                             tileCache = tileCache,
                             cardColor = skyCardColor,
                             contentColor = skyContentColor,
-                            secondaryContentColor = skySecondaryColor,
                             onClick = onOpenRadar,
                         )
                     }

@@ -6,7 +6,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -244,18 +243,7 @@ fun HourlyEnsembleGraphCard(
                 secondaryContentColor = secondaryContentColor,
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Weather icons aligned to anchor points along the timeline
-            HourlyConditionIconStrip(
-                points = visiblePoints,
-                anchorIndices = anchorIndices,
-                selectedIndex = clampedIndex,
-                contentColor = contentColor,
-                onSelectIndex = selectIndex,
-            )
-
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Interactive Canvas graph with plotted point values + wind direction arrows
             HourlyChartCanvas(
@@ -271,13 +259,11 @@ fun HourlyEnsembleGraphCard(
                 onSelectIndex = selectIndex,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp),
+                    .height(168.dp),
             )
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Clickable time axis labels aligned with anchor points (tapping "Now" resets to index 0)
-            HourlyTimeAxisStrip(
+            // Tightly-spaced clickable time axis labels with weather icons directly underneath
+            HourlyAxisAndIconStrip(
                 points = visiblePoints,
                 anchorIndices = anchorIndices,
                 selectedIndex = clampedIndex,
@@ -386,53 +372,7 @@ private fun LegendBandItem(
 }
 
 @Composable
-private fun HourlyConditionIconStrip(
-    points: List<HourlyPoint>,
-    anchorIndices: List<Int>,
-    selectedIndex: Int,
-    contentColor: Color,
-    onSelectIndex: (Int) -> Unit,
-) {
-    val count = points.size
-    val density = LocalDensity.current
-    val iconSlotPx = with(density) { 28.dp.toPx() }
-    val padPx = with(density) { HOURLY_CHART_PAD_DP.toPx() }
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(28.dp),
-    ) {
-        val totalW = with(density) { maxWidth.toPx() }
-        val chartW = (totalW - (padPx * 2f)).coerceAtLeast(1f)
-        anchorIndices.forEach { idx ->
-            val pt = points[idx]
-            val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
-            val cx = padPx + (frac * chartW)
-            val leftPx = (cx - iconSlotPx * 0.5f).coerceIn(0f, (totalW - iconSlotPx).coerceAtLeast(0f))
-            val isSelected = idx == selectedIndex
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = if (isSelected) contentColor.copy(alpha = 0.16f) else Color.Transparent,
-                modifier = Modifier
-                    .offset { IntOffset(leftPx.roundToInt(), 0) }
-                    .size(28.dp)
-                    .clickable { onSelectIndex(idx) },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    WeatherConditionGlyph(
-                        condition = pt.condition,
-                        isDay = pt.isDay,
-                        size = 20.dp,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HourlyTimeAxisStrip(
+private fun HourlyAxisAndIconStrip(
     points: List<HourlyPoint>,
     anchorIndices: List<Int>,
     selectedIndex: Int,
@@ -443,22 +383,53 @@ private fun HourlyTimeAxisStrip(
     secondaryContentColor: Color,
     onSelectIndex: (Int) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+    val count = points.size
+    val density = LocalDensity.current
+    val slotWidth = 44.dp
+    val slotWidthPx = with(density) { slotWidth.toPx() }
+    val padPx = with(density) { HOURLY_CHART_PAD_DP.toPx() }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp),
     ) {
+        val totalW = with(density) { maxWidth.toPx() }
+        val chartW = (totalW - (padPx * 2f)).coerceAtLeast(1f)
         anchorIndices.forEach { idx ->
             val pt = points[idx]
+            val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
+            val cx = padPx + (frac * chartW)
+            val leftPx = (cx - slotWidthPx * 0.5f).coerceIn(0f, (totalW - slotWidthPx).coerceAtLeast(0f))
             val isSelected = idx == selectedIndex
-            Text(
-                text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isSelected) contentColor else secondaryContentColor,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = if (isSelected) contentColor.copy(alpha = 0.14f) else Color.Transparent,
                 modifier = Modifier
-                    .clickable { onSelectIndex(idx) }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            )
+                    .offset { IntOffset(leftPx.roundToInt(), 0) }
+                    .width(slotWidth)
+                    .clickable { onSelectIndex(idx) },
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) contentColor else secondaryContentColor,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    WeatherConditionGlyph(
+                        condition = pt.condition,
+                        isDay = pt.isDay,
+                        size = 20.dp,
+                    )
+                }
+            }
         }
     }
 }
@@ -619,8 +590,8 @@ private fun HourlyChartCanvas(
         },
     ) {
         if (count == 0) return@Canvas
-        val padTop = 28.dp.toPx()
-        val padBottom = 14.dp.toPx()
+        val padTop = 26.dp.toPx()
+        val padBottom = 5.dp.toPx()
         val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
         val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
 

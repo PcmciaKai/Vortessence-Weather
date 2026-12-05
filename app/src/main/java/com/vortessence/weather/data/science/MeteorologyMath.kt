@@ -256,9 +256,12 @@ object MeteorologyMath {
         val (nextPhaseName, nextPhaseEpoch) = nextMajorMoonPhase(nowEpochSec)
 
         var astroDawn: Long? = null
+        var nauticalDawn: Long? = null
+        var civilDawn: Long? = null
         var morningGoldenEnd: Long? = null
         var eveningGoldenStart: Long? = null
         var civilDusk: Long? = null
+        var nauticalDusk: Long? = null
         var astroDusk: Long? = null
         var moonrise: Long? = null
         var moonset: Long? = null
@@ -275,9 +278,12 @@ object MeteorologyMath {
             val eveningWindowEnd = solarNoon + 12 * 3600L
 
             astroDawn = findCrossing(morningWindowStart, solarNoon, -18.0, rising = true, sunFn)
+            nauticalDawn = findCrossing(morningWindowStart, solarNoon, -12.0, rising = true, sunFn)
+            civilDawn = findCrossing(morningWindowStart, solarNoon, -6.0, rising = true, sunFn)
             morningGoldenEnd = findCrossing(sunriseEpochSec, solarNoon, 6.0, rising = true, sunFn)
             eveningGoldenStart = findCrossing(solarNoon, sunsetEpochSec, 6.0, rising = false, sunFn)
             civilDusk = findCrossing(sunsetEpochSec, eveningWindowEnd, -6.0, rising = false, sunFn)
+            nauticalDusk = findCrossing(sunsetEpochSec, eveningWindowEnd, -12.0, rising = false, sunFn)
             astroDusk = findCrossing(sunsetEpochSec, eveningWindowEnd, -18.0, rising = false, sunFn)
 
             // Lunar horizon crossing (+0.133° accounts for lunar parallax minus refraction/semi-diameter)
@@ -293,9 +299,12 @@ object MeteorologyMath {
             daylightDurationSec = daylight,
             daylightDeltaFromYesterdaySec = delta,
             astronomicalDawnEpochSec = astroDawn,
+            nauticalDawnEpochSec = nauticalDawn,
+            civilDawnEpochSec = civilDawn,
             morningGoldenHourEndEpochSec = morningGoldenEnd,
             eveningGoldenHourStartEpochSec = eveningGoldenStart,
             civilDuskEpochSec = civilDusk,
+            nauticalDuskEpochSec = nauticalDusk,
             astronomicalDuskEpochSec = astroDusk,
             moonPhaseFraction = phase,
             moonIlluminationPercent = moonIlluminationPercent(phase),

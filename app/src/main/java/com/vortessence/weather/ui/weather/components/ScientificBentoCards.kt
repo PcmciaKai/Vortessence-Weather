@@ -6,14 +6,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -40,13 +43,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -57,7 +61,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vortessence.weather.core.model.AirQualityData
@@ -382,24 +388,42 @@ fun CompactCurrentMetricsCard(
                             }
                         }
 
-                        FlowRow(
+                        val columnsPerRow = when {
+                            extras.size <= 3 -> extras.size.coerceAtLeast(1)
+                            extras.size == 4 -> 2
+                            else -> 3
+                        }
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            extras.forEach { (k, v) ->
-                                Column {
-                                    Text(
-                                        text = k,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = secondaryContentColor,
-                                    )
-                                    Text(
-                                        text = v,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = contentColor,
-                                    )
+                            extras.chunked(columnsPerRow).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                ) {
+                                    rowItems.forEach { (k, v) ->
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            Text(
+                                                text = k,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = secondaryContentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = v,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = contentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -614,27 +638,19 @@ fun AirQualityCard(
                     onSelectIndex = selectAqiIndex,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(108.dp),
+                        .height(104.dp),
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    anchorIndices.forEach { idx ->
-                        val pt = visibleHourly[idx]
-                        val isSelected = idx == clampedIndex
-                        Text(
-                            text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isSelected) contentColor else secondaryContentColor,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier
-                                .clickable { selectAqiIndex(idx) }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-                }
+                HourlyAqiTimeAxis(
+                    points = visibleHourly,
+                    anchorIndices = anchorIndices,
+                    selectedIndex = clampedIndex,
+                    timezoneId = timezoneId,
+                    use24Hour = use24Hour,
+                    locale = locale,
+                    contentColor = contentColor,
+                    secondaryContentColor = secondaryContentColor,
+                    onSelectIndex = selectAqiIndex,
+                )
             }
 
             // Pollutant breakdown chips (µg/m³)
@@ -667,6 +683,54 @@ fun AirQualityCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HourlyAqiTimeAxis(
+    points: List<TimestampValue>,
+    anchorIndices: List<Int>,
+    selectedIndex: Int,
+    timezoneId: String,
+    use24Hour: Boolean,
+    locale: java.util.Locale,
+    contentColor: Color,
+    secondaryContentColor: Color,
+    onSelectIndex: (Int) -> Unit,
+) {
+    val count = points.size
+    val density = LocalDensity.current
+    val padPx = with(density) { 18.dp.toPx() }
+    val slotWidth = 38.dp
+    val slotWidthPx = with(density) { slotWidth.toPx() }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(20.dp),
+    ) {
+        val totalW = with(density) { maxWidth.toPx() }
+        val chartW = (totalW - (padPx * 2f)).coerceAtLeast(1f)
+        anchorIndices.forEach { idx ->
+            val pt = points[idx]
+            val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
+            val cx = padPx + (frac * chartW)
+            val leftPx = (cx - slotWidthPx * 0.5f).coerceIn(0f, (totalW - slotWidthPx).coerceAtLeast(0f))
+            val isSelected = idx == selectedIndex
+            Text(
+                text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isSelected) contentColor else secondaryContentColor,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .offset { IntOffset(leftPx.roundToInt(), 0) }
+                    .width(slotWidth)
+                    .clickable { onSelectIndex(idx) },
+            )
         }
     }
 }
@@ -724,7 +788,7 @@ private fun HourlyAqiChartCanvas(
     ) {
         if (count < 2) return@Canvas
         val padTop = 22.dp.toPx()
-        val padBottom = 10.dp.toPx()
+        val padBottom = 4.dp.toPx()
         val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
         val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
 
@@ -899,8 +963,64 @@ private fun pollenRisk(grainsPerM3: Double): Pair<String, Color> = when {
     else -> "Very High" to Color(0xFFEF5350)
 }
 
+private enum class SolarPhaseBand(val bandColor: Color, val barColor: Color) {
+    NIGHT(bandColor = Color(0x28081430), barColor = Color(0xFF0E2248)),
+    BLUE_HOUR(bandColor = Color(0x361976D2), barColor = Color(0xFF1976D2)),
+    GOLDEN_HOUR(bandColor = Color(0x38FB8C00), barColor = Color(0xFFF57C00)),
+    DAYLIGHT(bandColor = Color(0x24FFE082), barColor = Color(0xFFFFD54F)),
+}
+
+private data class SolarPhaseSegment(
+    val startFrac: Float,
+    val endFrac: Float,
+    val phase: SolarPhaseBand,
+)
+
+private fun buildSolarPhaseSegments(
+    nauticalDawnFrac: Float?,
+    civilDawnFrac: Float?,
+    morningGoldenEndFrac: Float?,
+    eveningGoldenStartFrac: Float?,
+    civilDuskFrac: Float?,
+    nauticalDuskFrac: Float?,
+    minAltDeg: Float,
+    peakAltDeg: Float,
+): List<SolarPhaseSegment> {
+    val segments = mutableListOf<SolarPhaseSegment>()
+    fun addSeg(start: Float, end: Float, phase: SolarPhaseBand) {
+        val s = start.coerceIn(0f, 1f)
+        val e = end.coerceIn(0f, 1f)
+        if (e > s + 0.001f) segments.add(SolarPhaseSegment(s, e, phase))
+    }
+
+    val cDawn = civilDawnFrac ?: if (minAltDeg >= -6f) 0f else 0.5f
+    val cDusk = civilDuskFrac ?: if (minAltDeg >= -6f) 1f else 0.5f
+    val nDawn = nauticalDawnFrac ?: if (minAltDeg >= -12f) 0f else cDawn
+    val nDusk = nauticalDuskFrac ?: if (minAltDeg >= -12f) 1f else cDusk
+
+    // Morning Night -> Morning Blue Hour
+    addSeg(0f, nDawn, SolarPhaseBand.NIGHT)
+    addSeg(nDawn, cDawn, SolarPhaseBand.BLUE_HOUR)
+
+    // Golden Hour -> Daylight -> Golden Hour
+    if ((morningGoldenEndFrac != null) && (eveningGoldenStartFrac != null) && (eveningGoldenStartFrac > morningGoldenEndFrac)) {
+        addSeg(cDawn, morningGoldenEndFrac, SolarPhaseBand.GOLDEN_HOUR)
+        addSeg(morningGoldenEndFrac, eveningGoldenStartFrac, SolarPhaseBand.DAYLIGHT)
+        addSeg(eveningGoldenStartFrac, cDusk, SolarPhaseBand.GOLDEN_HOUR)
+    } else if (peakAltDeg >= 6f) {
+        addSeg(cDawn, cDusk, SolarPhaseBand.DAYLIGHT)
+    } else {
+        addSeg(cDawn, cDusk, SolarPhaseBand.GOLDEN_HOUR)
+    }
+
+    // Evening Blue Hour -> Evening Night
+    addSeg(cDusk, nDusk, SolarPhaseBand.BLUE_HOUR)
+    addSeg(nDusk, 1f, SolarPhaseBand.NIGHT)
+    return segments
+}
+
 /**
- * Sun, Twilight (Golden Hour & Full Darkness), and Moon (Phase, Moonrise & Next Full/New Moon) panel.
+ * Sun, Twilight (Morning & Evening Blue Hour, Golden Hour, Full Darkness), and Moon panel.
  */
 @Composable
 fun SunMoonCard(
@@ -918,11 +1038,12 @@ fun SunMoonCard(
     val context = LocalContext.current
     val locale = LocalLocale.current.platformLocale
     val use24Hour = remember(units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    val textMeasurer = rememberTextMeasurer()
 
-    // Transparently enrich any pre-upgrade cached SunMoonData so Golden Hour, Full Darkness,
-    // Moonrise, and Next Full/New Moon appear immediately even before the next hourly refresh.
+    // Transparently enrich any pre-upgrade cached SunMoonData so Morning & Evening Blue/Golden
+    // Hours, Full Darkness, Moonrise, and Next Full/New Moon appear immediately.
     val enriched = remember(sunMoon, latitude, longitude, nowEpochSec, timezoneId) {
-        if (sunMoon.nextMajorMoonPhaseName != null) {
+        if ((sunMoon.civilDawnEpochSec != null) && (sunMoon.nauticalDuskEpochSec != null) && (sunMoon.nextMajorMoonPhaseName != null)) {
             sunMoon
         } else {
             MeteorologyMath.buildSunMoonData(
@@ -940,17 +1061,84 @@ fun SunMoonCard(
 
     // 24-hour window centered on solar noon: [solarNoon - 12h, solarNoon + 12h]
     val windowStart = enriched.solarNoonEpochSec - 12 * 3600L
-    val windowSpan = 24 * 3600f
+    val windowSpanSec = 24 * 3600L
+    val windowSpanF = windowSpanSec.toFloat()
 
-    fun toFrac(epochSec: Long): Float = ((epochSec - windowStart).toFloat() / windowSpan).coerceIn(0f, 1f)
+    fun toFrac(epochSec: Long): Float = ((epochSec - windowStart).toFloat() / windowSpanF).coerceIn(0f, 1f)
 
     val sunriseFrac = toFrac(enriched.sunriseEpochSec)
     val sunsetFrac = toFrac(enriched.sunsetEpochSec)
-    val eveningGoldenFrac = enriched.eveningGoldenHourStartEpochSec?.let { toFrac(it) }
-    val morningGoldenFrac = enriched.morningGoldenHourEndEpochSec?.let { toFrac(it) }
-    val astroDawnFrac = enriched.astronomicalDawnEpochSec?.let { toFrac(it) }
-    val astroDuskFrac = enriched.astronomicalDuskEpochSec?.let { toFrac(it) }
-    val nowFrac = ((nowEpochSec - windowStart).toFloat() / windowSpan).coerceIn(0f, 1f)
+    val nauticalDawnFrac = enriched.nauticalDawnEpochSec?.let(::toFrac)
+    val civilDawnFrac = enriched.civilDawnEpochSec?.let(::toFrac)
+    val morningGoldenEndFrac = enriched.morningGoldenHourEndEpochSec?.let(::toFrac)
+    val eveningGoldenStartFrac = enriched.eveningGoldenHourStartEpochSec?.let(::toFrac)
+    val civilDuskFrac = enriched.civilDuskEpochSec?.let(::toFrac)
+    val nauticalDuskFrac = enriched.nauticalDuskEpochSec?.let(::toFrac)
+    val nowFrac = ((nowEpochSec - windowStart).toFloat() / windowSpanF).coerceIn(0f, 1f)
+
+    // Pre-sample real 24h solar elevation curve (97 samples = every 15 min) outside the draw phase
+    val hasCoords = latitude.isFinite() && longitude.isFinite()
+    val altitudeSamples = remember(windowStart, latitude, longitude, sunriseFrac, sunsetFrac, hasCoords) {
+        val sampleCount = 96
+        FloatArray(sampleCount + 1) { i ->
+            if (hasCoords) {
+                val epoch = windowStart + (windowSpanSec * i) / sampleCount
+                MeteorologyMath.solarAltitudeDeg(epoch, latitude, longitude).toFloat()
+            } else {
+                val f = i.toFloat() / sampleCount.toFloat()
+                val halfDay = ((sunsetFrac - sunriseFrac) * 0.5f).coerceIn(0.08f, 0.48f)
+                val cosHalf = cos(halfDay * 2.0 * PI).toFloat()
+                val c = cos((f - 0.5f) * 2.0 * PI).toFloat()
+                if (c >= cosHalf) {
+                    ((c - cosHalf) / (1f - cosHalf).coerceAtLeast(0.05f)) * 45f
+                } else {
+                    -((cosHalf - c) / (cosHalf + 1f).coerceAtLeast(0.05f)) * 18f
+                }
+            }
+        }
+    }
+    val peakAltDeg = remember(altitudeSamples) { (altitudeSamples.maxOrNull() ?: 30f).coerceAtLeast(10f) }
+    val minAltDeg = remember(altitudeSamples) { altitudeSamples.minOrNull() ?: -18f }
+    val nowAltDeg = remember(nowEpochSec, latitude, longitude, hasCoords, altitudeSamples, nowFrac) {
+        if (hasCoords) {
+            MeteorologyMath.solarAltitudeDeg(nowEpochSec, latitude, longitude).toFloat()
+        } else {
+            val idx = (nowFrac * (altitudeSamples.size - 1)).roundToInt().coerceIn(0, altitudeSamples.lastIndex)
+            altitudeSamples[idx]
+        }
+    }
+
+    val phaseSegments = remember(
+        nauticalDawnFrac,
+        civilDawnFrac,
+        morningGoldenEndFrac,
+        eveningGoldenStartFrac,
+        civilDuskFrac,
+        nauticalDuskFrac,
+        minAltDeg,
+        peakAltDeg,
+    ) {
+        buildSolarPhaseSegments(
+            nauticalDawnFrac = nauticalDawnFrac,
+            civilDawnFrac = civilDawnFrac,
+            morningGoldenEndFrac = morningGoldenEndFrac,
+            eveningGoldenStartFrac = eveningGoldenStartFrac,
+            civilDuskFrac = civilDuskFrac,
+            nauticalDuskFrac = nauticalDuskFrac,
+            minAltDeg = minAltDeg,
+            peakAltDeg = peakAltDeg,
+        )
+    }
+
+    // Dynamic positive Y ceiling + clean degree ticks matching the user's astronomical chart
+    val (yMaxDeg, positiveTicks) = remember(peakAltDeg) {
+        when {
+            peakAltDeg > 54f -> 72f to listOf(60f, 30f)
+            peakAltDeg > 34f -> 56f to listOf(45f, 20f)
+            peakAltDeg > 20f -> 36f to listOf(30f, 15f)
+            else -> 24f to listOf(20f, 10f)
+        }
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -974,130 +1162,247 @@ fun SunMoonCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // 24-hour Solar Arc with Golden Hour & Twilight / Full-Darkness visual bands
+            // Detailed 24-hour Solar Elevation Chart with degree ticks, atmospheric phase bands,
+            // color-graded elevation curve, horizon/twilight dashed lines, and proportional phase bar.
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(104.dp),
+                    .height(152.dp),
             ) {
-                val w = size.width
-                val h = size.height
-                val padH = 8.dp.toPx()
-                val plotW = (w - padH * 2f).coerceAtLeast(1f)
-                val horizonY = h * 0.62f
-                val aboveAmp = h * 0.50f
-                val belowAmp = h * 0.30f
+                val plotLeft = 28.dp.toPx()
+                val plotRight = size.width - 4.dp.toPx()
+                val plotW = (plotRight - plotLeft).coerceAtLeast(1f)
+                val padTop = 10.dp.toPx()
+                val barHeight = 8.dp.toPx()
+                val barGap = 4.dp.toPx()
+                val axisBottomY = size.height - barHeight - barGap - 2.dp.toPx()
+                val plotH = (axisBottomY - padTop).coerceAtLeast(1f)
+                // Upper 62% spans [0°..yMaxDeg]; lower 38% expands twilight [0°..-18°] clearly
+                val horizonY = padTop + plotH * 0.62f
 
-                // Map normalized fraction t in [0..1] to cosine-like altitude wave passing through horizonY at sunrise/sunset
-                val halfDayFrac = ((sunsetFrac - sunriseFrac) * 0.5f).coerceIn(0.08f, 0.48f)
-                val cosHalfDay = cos(halfDayFrac * 2.0 * PI).toFloat()
-
-                fun xAt(f: Float): Float = padH + f * plotW
-                fun yAt(f: Float): Float {
-                    // cos(0)=1 at noon (f=0.5), cos(±π)=-1 at midnight (f=0,1)
-                    val c = cos((f - 0.5f) * 2.0 * PI).toFloat()
-                    return if (c >= cosHalfDay) {
-                        val norm = ((c - cosHalfDay) / (1f - cosHalfDay).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
-                        horizonY - (norm * aboveAmp)
-                    } else {
-                        val norm = ((cosHalfDay - c) / (cosHalfDay + 1f).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
-                        horizonY + (norm * belowAmp)
-                    }
+                fun xAt(f: Float): Float = plotLeft + f.coerceIn(0f, 1f) * plotW
+                fun yAtDeg(altDeg: Float): Float = if (altDeg >= 0f) {
+                    val norm = (altDeg / yMaxDeg).coerceIn(0f, 1f)
+                    horizonY - norm * (horizonY - padTop)
+                } else {
+                    val norm = ((-altDeg) / 18f).coerceIn(0f, 1f)
+                    horizonY + norm * (axisBottomY - horizonY)
                 }
 
-                // 1. Subtle golden-hour glow bands (morning & evening)
-                if (morningGoldenFrac != null && morningGoldenFrac > sunriseFrac) {
-                    val x0 = xAt(sunriseFrac)
-                    val x1 = xAt(morningGoldenFrac)
+                // 1. Soft vertical atmospheric phase columns behind the curve
+                for (seg in phaseSegments) {
+                    val x0 = xAt(seg.startFrac)
+                    val x1 = xAt(seg.endFrac)
                     drawRect(
-                        color = Color(0x36FFA726),
-                        topLeft = Offset(x0, 0f),
-                        size = Size((x1 - x0).coerceAtLeast(2f), horizonY),
-                    )
-                }
-                if (eveningGoldenFrac != null && sunsetFrac > eveningGoldenFrac) {
-                    val x0 = xAt(eveningGoldenFrac)
-                    val x1 = xAt(sunsetFrac)
-                    drawRect(
-                        color = Color(0x40FF9800),
-                        topLeft = Offset(x0, 0f),
-                        size = Size((x1 - x0).coerceAtLeast(2f), horizonY),
+                        color = seg.phase.bandColor,
+                        topLeft = Offset(x0, padTop),
+                        size = Size((x1 - x0).coerceAtLeast(1f), axisBottomY - padTop),
                     )
                 }
 
-                // 2. Twilight vs Full-Darkness shading below horizon
-                drawRect(
-                    color = Color(0x283B5284),
-                    topLeft = Offset(padH, horizonY),
-                    size = Size(plotW, h - horizonY),
-                )
-                if (astroDawnFrac != null && astroDawnFrac > 0f) {
-                    drawRect(
-                        color = Color(0x450B1020),
-                        topLeft = Offset(padH, horizonY),
-                        size = Size((xAt(astroDawnFrac) - padH).coerceAtLeast(0f), h - horizonY),
-                    )
-                }
-                if (astroDuskFrac != null && astroDuskFrac < 1f) {
-                    val duskX = xAt(astroDuskFrac)
-                    drawRect(
-                        color = Color(0x450B1020),
-                        topLeft = Offset(duskX, horizonY),
-                        size = Size((padH + plotW - duskX).coerceAtLeast(0f), h - horizonY),
-                    )
-                }
-
-                // 3. Horizon line
+                // 2. Subtle Y-axis spine + horizontal altitude ticks (positive, 0° horizon, -6°, -12°, -18°)
                 drawLine(
-                    color = contentColor.copy(alpha = 0.28f),
-                    start = Offset(padH, horizonY),
-                    end = Offset(padH + plotW, horizonY),
-                    strokeWidth = 2f,
+                    color = contentColor.copy(alpha = 0.22f),
+                    start = Offset(plotLeft, padTop),
+                    end = Offset(plotLeft, axisBottomY),
+                    strokeWidth = 1.2f,
                 )
 
-                // 4. Color-segmented 24h solar elevation curve
-                val steps = 72
-                for (i in 1..steps) {
-                    val f0 = (i - 1).toFloat() / steps
-                    val f1 = i.toFloat() / steps
-                    val midF = (f0 + f1) * 0.5f
-                    val segColor = when {
-                        (morningGoldenFrac != null && midF in sunriseFrac..morningGoldenFrac) ||
-                            (eveningGoldenFrac != null && midF in eveningGoldenFrac..sunsetFrac) -> Color(0xFFFF9800)
-                        midF in sunriseFrac..sunsetFrac -> Color(0xFFFFD54F)
-                        (astroDawnFrac != null && midF < astroDawnFrac) ||
-                            (astroDuskFrac != null && midF > astroDuskFrac) -> Color(0xFF5C6BC0).copy(alpha = 0.55f)
-                        else -> Color(0xFF7986CB).copy(alpha = 0.85f)
-                    }
+                val tickLabelStyle = TextStyle(
+                    color = secondaryContentColor.copy(alpha = 0.85f),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+
+                fun drawAltitudeTick(deg: Float, dashed: Boolean, strong: Boolean = false) {
+                    val y = yAtDeg(deg)
                     drawLine(
-                        color = segColor,
-                        start = Offset(xAt(f0), yAt(f0)),
-                        end = Offset(xAt(f1), yAt(f1)),
-                        strokeWidth = 4.2f,
-                        cap = StrokeCap.Round,
+                        color = contentColor.copy(alpha = if (strong) 0.42f else 0.16f),
+                        start = Offset(plotLeft, y),
+                        end = Offset(plotRight, y),
+                        strokeWidth = if (strong) 1.8f else 1.1f,
+                        pathEffect = if (dashed) dashEffect else null,
+                    )
+                    val label = "${deg.roundToInt()}°"
+                    val measured = textMeasurer.measure(label, tickLabelStyle)
+                    drawText(
+                        measured,
+                        topLeft = Offset(
+                            (plotLeft - measured.size.width - 4.dp.toPx()).coerceAtLeast(0f),
+                            (y - measured.size.height * 0.5f).coerceIn(0f, (axisBottomY - measured.size.height).coerceAtLeast(0f)),
+                        ),
                     )
                 }
 
-                // 5. Key event ticks on the curve (evening golden hour start & full dark)
-                eveningGoldenFrac?.let { gf ->
-                    drawCircle(color = Color(0xFFFF9800), radius = 4.5f, center = Offset(xAt(gf), yAt(gf)))
-                }
-                astroDuskFrac?.let { df ->
-                    drawCircle(color = Color(0xFF7986CB), radius = 4.5f, center = Offset(xAt(df), yAt(df)))
+                positiveTicks.forEach { deg -> drawAltitudeTick(deg, dashed = false) }
+                drawAltitudeTick(0f, dashed = false, strong = true)
+                drawAltitudeTick(-6f, dashed = true)
+                drawAltitudeTick(-12f, dashed = true)
+                drawAltitudeTick(-18f, dashed = false)
+
+                // 3. Soft fill under the solar curve (warm golden above horizon, twilight blue below -6°)
+                val sampleCount = altitudeSamples.size - 1
+                if (sampleCount >= 2) {
+                    val dayFillPath = Path().apply {
+                        moveTo(xAt(sunriseFrac), horizonY)
+                        for (i in 0..sampleCount) {
+                            val f = i.toFloat() / sampleCount.toFloat()
+                            if (f in sunriseFrac..sunsetFrac) {
+                                lineTo(xAt(f), yAtDeg(altitudeSamples[i].coerceAtLeast(0f)))
+                            }
+                        }
+                        lineTo(xAt(sunsetFrac), horizonY)
+                        close()
+                    }
+                    drawPath(
+                        path = dayFillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0x36FFD54F), Color(0x06FFA726)),
+                            startY = padTop,
+                            endY = horizonY,
+                        ),
+                    )
+
+                    // 4. Multi-colored real solar elevation curve
+                    for (i in 1..sampleCount) {
+                        val f0 = (i - 1).toFloat() / sampleCount.toFloat()
+                        val f1 = i.toFloat() / sampleCount.toFloat()
+                        val a0 = altitudeSamples[i - 1]
+                        val a1 = altitudeSamples[i]
+                        val midAlt = (a0 + a1) * 0.5f
+                        val segColor = when {
+                            midAlt >= 6f -> Color(0xFFFFD54F)
+                            midAlt >= 0f -> Color(0xFFFFA726)
+                            midAlt >= -6f -> Color(0xFFFF7043)
+                            midAlt >= -12f -> Color(0xFF42A5F5)
+                            else -> Color(0xFF3949AB)
+                        }
+                        drawLine(
+                            color = segColor,
+                            start = Offset(xAt(f0), yAtDeg(a0)),
+                            end = Offset(xAt(f1), yAtDeg(a1)),
+                            strokeWidth = 4.2f,
+                            cap = StrokeCap.Round,
+                        )
+                    }
                 }
 
-                // 6. Current sun position marker (works both day & night!)
-                val sunX = xAt(nowFrac)
-                val sunY = yAt(nowFrac)
-                val isAboveHorizon = nowFrac in sunriseFrac..sunsetFrac
-                val markerColor = if (isAboveHorizon) Color(0xFFFFD54F) else Color(0xFF9FA8DA)
-                drawCircle(color = markerColor.copy(alpha = 0.35f), radius = 14f, center = Offset(sunX, sunY))
-                drawCircle(color = markerColor, radius = 6.5f, center = Offset(sunX, sunY))
+                // 5. Key astronomical markers & subtle in-graph labels (Sunrise, Solar noon, Sunset)
+                val markerLabelStyle = TextStyle(
+                    color = contentColor.copy(alpha = 0.88f),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+
+                val sunriseX = xAt(sunriseFrac)
+                val sunsetX = xAt(sunsetFrac)
+                val noonX = xAt(0.5f)
+                val noonY = yAtDeg(peakAltDeg)
+
+                // Solar noon marker + peak altitude label
+                drawCircle(color = Color(0x45FFD54F), radius = 10f, center = Offset(noonX, noonY))
+                drawCircle(color = Color(0xFFFFD54F), radius = 5f, center = Offset(noonX, noonY))
+                val noonText = textMeasurer.measure("Noon ${peakAltDeg.roundToInt()}°", markerLabelStyle)
+                val noonLabelY = (noonY + 7.dp.toPx()).coerceAtMost(horizonY - noonText.size.height - 2.dp.toPx())
+                drawText(
+                    noonText,
+                    topLeft = Offset(
+                        (noonX - noonText.size.width * 0.5f).coerceIn(plotLeft + 2f, (plotRight - noonText.size.width - 2f).coerceAtLeast(plotLeft)),
+                        noonLabelY.coerceAtLeast(padTop),
+                    ),
+                )
+
+                // Sunrise & Sunset markers on horizon
+                drawCircle(color = Color(0x40FFA726), radius = 9f, center = Offset(sunriseX, horizonY))
+                drawCircle(color = Color(0xFFFFA726), radius = 4.5f, center = Offset(sunriseX, horizonY))
+                drawCircle(color = Color(0x40FF7043), radius = 9f, center = Offset(sunsetX, horizonY))
+                drawCircle(color = Color(0xFFFF7043), radius = 4.5f, center = Offset(sunsetX, horizonY))
+
+                if ((sunsetX - sunriseX) >= 72.dp.toPx()) {
+                    val srText = textMeasurer.measure("Sunrise", markerLabelStyle)
+                    drawText(
+                        srText,
+                        topLeft = Offset(
+                            (sunriseX - srText.size.width * 0.5f).coerceIn(plotLeft + 2f, (plotRight - srText.size.width - 2f).coerceAtLeast(plotLeft)),
+                            (horizonY + 6.dp.toPx()).coerceAtMost(axisBottomY - srText.size.height),
+                        ),
+                    )
+                    val ssText = textMeasurer.measure("Sunset", markerLabelStyle)
+                    drawText(
+                        ssText,
+                        topLeft = Offset(
+                            (sunsetX - ssText.size.width * 0.5f).coerceIn(plotLeft + 2f, (plotRight - ssText.size.width - 2f).coerceAtLeast(plotLeft)),
+                            (horizonY + 6.dp.toPx()).coerceAtMost(axisBottomY - ssText.size.height),
+                        ),
+                    )
+                }
+
+                // 6. Live current sun position marker (ringed so it stands out from Sunrise/Noon/Sunset)
+                val curX = xAt(nowFrac)
+                val curY = yAtDeg(nowAltDeg)
+                val curColor = when {
+                    nowAltDeg >= 6f -> Color(0xFFFFE082)
+                    nowAltDeg >= -6f -> Color(0xFFFF9800)
+                    nowAltDeg >= -12f -> Color(0xFF42A5F5)
+                    else -> Color(0xFF9FA8DA)
+                }
+                drawCircle(color = curColor.copy(alpha = 0.32f), radius = 13f, center = Offset(curX, curY))
+                drawCircle(color = Color.White, radius = 6.5f, center = Offset(curX, curY))
+                drawCircle(color = curColor, radius = 4.5f, center = Offset(curX, curY))
+
+                // 7. Proportional phase bar aligned directly below the plot area (cleanly pill-clipped)
+                val barTop = axisBottomY + barGap
+                val barRadius = CornerRadius(barHeight / 2f, barHeight / 2f)
+                val barClipPath = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = plotLeft,
+                            top = barTop,
+                            right = plotRight,
+                            bottom = barTop + barHeight,
+                            cornerRadius = barRadius,
+                        ),
+                    )
+                }
+                clipPath(barClipPath) {
+                    drawRect(
+                        color = SolarPhaseBand.NIGHT.barColor,
+                        topLeft = Offset(plotLeft, barTop),
+                        size = Size(plotW, barHeight),
+                    )
+                    for (seg in phaseSegments) {
+                        val sx0 = xAt(seg.startFrac)
+                        val sx1 = xAt(seg.endFrac)
+                        val sw = (sx1 - sx0).coerceAtLeast(1f)
+                        drawRect(
+                            color = seg.phase.barColor,
+                            topLeft = Offset(sx0, barTop),
+                            size = Size(sw, barHeight),
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Compact inline legend explaining the phase colors and elevation thresholds
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SolarPhaseLegendChip("Night", SolarPhaseBand.NIGHT.barColor, secondaryContentColor)
+                SolarPhaseLegendChip("Blue -12°..-6°", SolarPhaseBand.BLUE_HOUR.barColor, secondaryContentColor)
+                SolarPhaseLegendChip("Golden -6°..+6°", SolarPhaseBand.GOLDEN_HOUR.barColor, secondaryContentColor)
+                SolarPhaseLegendChip("Day >6°", SolarPhaseBand.DAYLIGHT.barColor, secondaryContentColor)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Primary solar milestones: Sunrise • Solar Noon • Sunset
             Row(
@@ -1130,70 +1435,102 @@ fun SunMoonCard(
                 }
             }
 
-            // Golden Hour & Fully Dark (Astronomical Dusk) strip
+            // Morning & Evening Blue Hour, Golden Hour, and Full Darkness table
             Spacer(modifier = Modifier.height(10.dp))
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = contentColor.copy(alpha = 0.08f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Canvas(modifier = Modifier.size(8.dp)) {
-                            drawCircle(color = Color(0xFFFF9800))
-                        }
-                        Column {
-                            Text("Golden Hour", style = MaterialTheme.typography.labelSmall, color = secondaryContentColor)
-                            val goldenText = enriched.eveningGoldenHourStartEpochSec?.let { start ->
-                                "${TimeFormatHelper.formatTime(start, timezoneId, use24Hour, locale)} – ${
-                                    TimeFormatHelper.formatTime(enriched.sunsetEpochSec, timezoneId, use24Hour, locale)
-                                }"
-                            } ?: if (enriched.morningGoldenHourEndEpochSec == null) {
-                                "All daylight"
-                            } else {
-                                "--"
-                            }
-                            Text(
-                                text = goldenText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = contentColor,
-                            )
-                        }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.weight(0.92f))
+                        Text(
+                            text = "Morning",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryContentColor,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1.04f),
+                        )
+                        Text(
+                            text = "Evening",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryContentColor,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.04f),
+                        )
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Canvas(modifier = Modifier.size(8.dp)) {
-                            drawCircle(color = Color(0xFF7986CB))
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("Fully Dark", style = MaterialTheme.typography.labelSmall, color = secondaryContentColor)
-                            val darkText = enriched.astronomicalDuskEpochSec?.let { dusk ->
-                                TimeFormatHelper.formatTime(dusk, timezoneId, use24Hour, locale)
-                            } ?: if (enriched.civilDuskEpochSec != null) {
-                                "Twilight all night"
-                            } else {
-                                "--"
-                            }
-                            Text(
-                                text = darkText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = contentColor,
-                            )
-                        }
+                    val fmtTime: (Long) -> String = { epoch ->
+                        TimeFormatHelper.formatTime(epoch, timezoneId, use24Hour, locale)
                     }
+
+                    // Blue Hour (-12° to -6° morning, -6° to -12° evening)
+                    val morningBlueText = when {
+                        (enriched.nauticalDawnEpochSec != null) && (enriched.civilDawnEpochSec != null) ->
+                            "${fmtTime(enriched.nauticalDawnEpochSec)}–${fmtTime(enriched.civilDawnEpochSec)}"
+                        enriched.civilDawnEpochSec != null ->
+                            "until ${fmtTime(enriched.civilDawnEpochSec)}"
+                        else -> "--"
+                    }
+                    val eveningBlueText = when {
+                        (enriched.civilDuskEpochSec != null) && (enriched.nauticalDuskEpochSec != null) ->
+                            "${fmtTime(enriched.civilDuskEpochSec)}–${fmtTime(enriched.nauticalDuskEpochSec)}"
+                        enriched.civilDuskEpochSec != null ->
+                            "from ${fmtTime(enriched.civilDuskEpochSec)}"
+                        else -> "--"
+                    }
+                    TwilightDetailRow(
+                        label = "Blue Hour",
+                        dotColor = SolarPhaseBand.BLUE_HOUR.barColor,
+                        morningValue = morningBlueText,
+                        eveningValue = eveningBlueText,
+                        contentColor = contentColor,
+                        secondaryContentColor = secondaryContentColor,
+                    )
+
+                    // Golden Hour (-6° to +6° morning, +6° to -6° evening)
+                    val morningGoldenText = when {
+                        (enriched.civilDawnEpochSec != null) && (enriched.morningGoldenHourEndEpochSec != null) ->
+                            "${fmtTime(enriched.civilDawnEpochSec)}–${fmtTime(enriched.morningGoldenHourEndEpochSec)}"
+                        (enriched.civilDawnEpochSec != null) && (enriched.civilDuskEpochSec != null) ->
+                            "All daylight"
+                        else -> "--"
+                    }
+                    val eveningGoldenText = when {
+                        (enriched.eveningGoldenHourStartEpochSec != null) && (enriched.civilDuskEpochSec != null) ->
+                            "${fmtTime(enriched.eveningGoldenHourStartEpochSec)}–${fmtTime(enriched.civilDuskEpochSec)}"
+                        (enriched.civilDawnEpochSec != null) && (enriched.civilDuskEpochSec != null) ->
+                            "All daylight"
+                        else -> "--"
+                    }
+                    TwilightDetailRow(
+                        label = "Golden Hour",
+                        dotColor = SolarPhaseBand.GOLDEN_HOUR.barColor,
+                        morningValue = morningGoldenText,
+                        eveningValue = eveningGoldenText,
+                        contentColor = contentColor,
+                        secondaryContentColor = secondaryContentColor,
+                    )
+
+                    // Full Darkness (-18° astronomical dawn / dusk)
+                    val morningDarkText = enriched.astronomicalDawnEpochSec?.let { "until ${fmtTime(it)}" }
+                        ?: if (enriched.civilDawnEpochSec != null) "Twilight" else "--"
+                    val eveningDarkText = enriched.astronomicalDuskEpochSec?.let { "from ${fmtTime(it)}" }
+                        ?: if (enriched.civilDuskEpochSec != null) "Twilight" else "--"
+                    TwilightDetailRow(
+                        label = "Full Dark",
+                        dotColor = Color(0xFF7986CB),
+                        morningValue = morningDarkText,
+                        eveningValue = eveningDarkText,
+                        contentColor = contentColor,
+                        secondaryContentColor = secondaryContentColor,
+                    )
                 }
             }
 
@@ -1247,6 +1584,81 @@ fun SunMoonCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SolarPhaseLegendChip(
+    label: String,
+    color: Color,
+    textColor: Color,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Canvas(modifier = Modifier.size(7.dp)) {
+            drawCircle(color = color)
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun TwilightDetailRow(
+    label: String,
+    dotColor: Color,
+    morningValue: String,
+    eveningValue: String,
+    contentColor: Color,
+    secondaryContentColor: Color,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(0.92f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Canvas(modifier = Modifier.size(7.dp)) {
+                drawCircle(color = dotColor)
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = secondaryContentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = morningValue,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = contentColor,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.04f),
+        )
+        Text(
+            text = eveningValue,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = contentColor,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.04f),
+        )
     }
 }
 
