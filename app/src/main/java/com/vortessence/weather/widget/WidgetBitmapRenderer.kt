@@ -68,12 +68,44 @@ object WidgetBitmapRenderer {
     )
 
     /**
+     * Maps the user's `sizePercent` slider (`50%..125%`) to the exact fraction of the launcher
+     * widget bounding box filled by the widget surface (`0.50..1.00`):
+     * - `50%`  -> `0.50` (half slot width/height, symmetrically centered)
+     * - `100%` -> `0.88` (comfortable default breathing room)
+     * - `125%` -> `1.00` (full edge-to-edge slot fill)
+     */
+    internal fun computeSlotFillFraction(sizePercent: Int): Float {
+        val clamped = WidgetPrefsKeys.clampSizePercent(sizePercent)
+        val frac = if (clamped <= 100) {
+            0.50f + (((clamped - 50f) / 50f) * 0.38f)
+        } else {
+            0.88f + (((clamped - 100f) / 25f) * 0.12f)
+        }
+        return frac.coerceIn(0.50f, 1.00f)
+    }
+
+    /**
+     * Returns `(safeWidthFraction, safeHeightFraction)` of the drawn expressive shape's bounding
+     * square inside which icons and text sit comfortably clear of curved or scalloped borders.
+     */
+    internal fun shapeSafeContentBoxFractions(shape: WidgetShapeStyle): Pair<Float, Float> = when (shape) {
+        WidgetShapeStyle.SQUIRCLE -> 0.80f to 0.80f
+        WidgetShapeStyle.COOKIE_9 -> 0.74f to 0.74f
+        WidgetShapeStyle.SOFT_HEX -> 0.72f to 0.72f
+        WidgetShapeStyle.CIRCLE -> 0.70f to 0.70f
+        WidgetShapeStyle.SOFT_BURST -> 0.70f to 0.70f
+        WidgetShapeStyle.CLOVER_4 -> 0.64f to 0.64f
+        WidgetShapeStyle.PILL -> 0.78f to 0.58f
+    }
+
+    /**
      * Computes exact dimensions and tilt angle for a diagonal stadium running bottom-left to
-     * top-right (`/`) that fits tangent inside any `[0, width] × [0, height]` rectangle.
+     * top-right (`/`) that fits tangent inside `[0, width] × [0, height]`.
      *
-     * Because the two semicircular caps touch `[marginX, width - marginX] × [marginY, height - marginY]`,
-     * anchoring a `thickness × thickness` box to `TopEnd` with `(top = marginY, end = marginX)` or
-     * `BottomStart` with `(bottom = marginY, start = marginX)` centers its content dead-on inside each cap.
+     * Slot scaling (`50%..125%`) is applied symmetrically by the outer Glance/Compose container so
+     * the pill stays dead-centered inside the launcher's bounding box; the pill bitmap itself fills
+     * its inner container cleanly (with a tiny 0.8% anti-aliasing margin) so `Alignment.TopEnd`
+     * and `Alignment.BottomStart` lock directly onto both semicircular caps at any size.
      */
     internal fun computeDiagonalPillGeometry(
         width: Float,
@@ -85,12 +117,7 @@ object WidgetBitmapRenderer {
         val clamped = WidgetPrefsKeys.clampSizePercent(sizePercent)
         val scale = clamped / 100f
 
-        val outerInsetFrac = if (scale <= 1f) {
-            (((1f - scale) * 0.42f) + 0.035f).coerceIn(0.035f, 0.14f)
-        } else {
-            (0.035f - ((scale - 1f) * 0.20f)).coerceIn(0.005f, 0.035f)
-        }
-
+        val outerInsetFrac = 0.008f
         val marginX = safeW * outerInsetFrac
         val marginY = safeH * outerInsetFrac
         val innerW = (safeW - (marginX * 2f)).coerceAtLeast(8f)
@@ -100,10 +127,10 @@ object WidgetBitmapRenderer {
         val aspect = maxInner / minInner.coerceAtLeast(1f)
 
         // Plump cap radius: chunky ~0.315 on 1:1 squares (preserving clear non-overlapping diagonal
-        // separation between icon and temp), smoothly boosting up to ~0.415 on stretched rectangles
+        // separation between icon and temp), smoothly boosting up to ~0.42 on stretched rectangles
         // so tall 2x2 or wide 2x1 pills never look like thin tubes.
         val aspectBoost = ((aspect - 1f).coerceIn(0f, 0.75f) / 0.75f) * 0.085f
-        val sizeBoost = if (scale > 1f) ((scale - 1f) * 0.12f) else 0f
+        val sizeBoost = if (scale > 1f) ((scale - 1f) * 0.08f) else 0f
         val capRadiusFactor = (0.315f + aspectBoost + sizeBoost).coerceIn(0.31f, 0.42f)
 
         val radius = (minInner * capRadiusFactor).coerceAtMost(minInner * 0.43f)
@@ -410,13 +437,13 @@ object WidgetBitmapRenderer {
 
     /**
      * Renders a pure-white anti-aliased expressive shape mask bitmap for live `ColorFilter.tint`
-     * in Glance widgets, scaling uniformly in X and Y according to [sizePercent].
+     * in Glance widgets. Slot sizing (`50%..125%`) is handled symmetrically by the widget's outer
+     * container padding so the shape always fills its inner container cleanly and stays centered.
      */
     fun renderShapeMaskBitmap(
         context: Context,
         shape: WidgetShapeStyle,
-        sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
-    ): Bitmap = renderShapeBitmapInternal(context, shape, AndroidColor.WHITE, sizePercent)
+    ): Bitmap = renderShapeBitmapInternal(context, shape, AndroidColor.WHITE)
 
     /**
      * Renders a colored borderless expressive shape bitmap (used by Compose previews).
@@ -425,7 +452,6 @@ object WidgetBitmapRenderer {
         context: Context,
         shape: WidgetShapeStyle,
         palette: WidgetPalette,
-        sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
     ): Bitmap {
         if (palette.isTransparent) {
             val side = computeSafeSquareSizePx(
@@ -435,14 +461,13 @@ object WidgetBitmapRenderer {
             )
             return createBitmap(side, side, Bitmap.Config.ARGB_8888)
         }
-        return renderShapeBitmapInternal(context, shape, palette.containerColor, sizePercent)
+        return renderShapeBitmapInternal(context, shape, palette.containerColor)
     }
 
     private fun renderShapeBitmapInternal(
         context: Context,
         shape: WidgetShapeStyle,
         fillColor: Int,
-        sizePercent: Int,
     ): Bitmap {
         val side = computeSafeSquareSizePx(
             desiredSidePx = SHAPE_TARGET_PX,
@@ -451,18 +476,22 @@ object WidgetBitmapRenderer {
         )
         val bitmap = createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val scale = WidgetPrefsKeys.clampSizePercent(sizePercent) / 100f
-        val insetFrac = if (scale <= 1f) {
-            (((1f - scale) * 0.42f) + 0.035f).coerceIn(0.035f, 0.14f)
-        } else {
-            (0.035f - ((scale - 1f) * 0.20f)).coerceIn(0.005f, 0.035f)
-        }
-        val inset = side * insetFrac
+        val inset = side * 0.012f
         val drawSpan = side - (inset * 2f)
-        val path = buildExpressivePolygon(shape).toPath()
+
+        val poly = buildExpressivePolygon(shape)
+        val bounds = poly.calculateBounds()
+        val bw = (bounds[2] - bounds[0]).coerceAtLeast(0.01f)
+        val bh = (bounds[3] - bounds[1]).coerceAtLeast(0.01f)
+        val cx = (bounds[0] + bounds[2]) * 0.5f
+        val cy = (bounds[1] + bounds[3]) * 0.5f
+        val uniformScale = drawSpan / max(bw, bh)
+
+        val path = poly.toPath()
         val matrix = Matrix().apply {
-            setScale(drawSpan, drawSpan)
-            postTranslate(inset, inset)
+            postTranslate(-cx, -cy)
+            postScale(uniformScale, uniformScale)
+            postTranslate(side * 0.5f, side * 0.5f)
         }
         path.transform(matrix)
 

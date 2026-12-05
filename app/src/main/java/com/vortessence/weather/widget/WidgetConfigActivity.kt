@@ -208,7 +208,6 @@ private fun WidgetConfigScreen(
                 context = context,
                 shape = selectedShape,
                 palette = previewPalette,
-                sizePercent = selectedSizePercent,
             )
         }
     }
@@ -313,11 +312,16 @@ private fun WidgetConfigScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val fillFrac = WidgetBitmapRenderer.computeSlotFillFraction(selectedSizePercent)
+                        val padFrac = (1f - fillFrac) * 0.5f
+
                         if (isPillWidget) {
                             val pillPreviewSize = 156.dp
+                            val previewPad = (pillPreviewSize.value * padFrac).dp
+                            val innerSize = (pillPreviewSize.value * fillFrac).coerceAtLeast(48f).dp
                             val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(
-                                width = pillPreviewSize.value,
-                                height = pillPreviewSize.value,
+                                width = innerSize.value,
+                                height = innerSize.value,
                                 sizePercent = selectedSizePercent,
                             )
                             val lobeDiameter = geom.thickness.dp
@@ -325,12 +329,12 @@ private fun WidgetConfigScreen(
                             val marginY = geom.marginY.dp
                             val isSpaciousSpan = geom.centerDistance >= (geom.thickness * 0.85f)
                             val iconSize = minOf(
-                                geom.thickness * (if (isSpaciousSpan) 0.74f else 0.70f),
-                                geom.centerDistance * 0.70f,
-                            ).coerceIn(38f, 96f).dp
+                                geom.thickness * (if (isSpaciousSpan) 0.72f else 0.68f),
+                                geom.centerDistance * 0.68f,
+                            ).coerceIn(22f, 96f).dp
                             val tempWidthFactor = if (previewTempText.length >= 5) 1.10f else 1.0f
-                            val tempBoxW = (lobeDiameter * tempWidthFactor).coerceAtMost(pillPreviewSize - (marginX * 2))
-                            val tempBoxH = lobeDiameter.coerceAtMost(pillPreviewSize - (marginY * 2))
+                            val tempBoxW = (lobeDiameter * tempWidthFactor).coerceAtMost((innerSize - (marginX * 2)).coerceAtLeast(36.dp))
+                            val tempBoxH = lobeDiameter.coerceAtMost((innerSize - (marginY * 2)).coerceAtLeast(34.dp))
                             val tempRatio = when {
                                 previewTempText.length >= 5 -> 0.31f
                                 previewTempText.length == 4 -> 0.36f
@@ -339,47 +343,54 @@ private fun WidgetConfigScreen(
                             val tempFontSp = minOf(
                                 geom.thickness * tempRatio,
                                 geom.centerDistance * 0.40f,
-                            ).coerceIn(24f, 44f)
+                            ).coerceIn(13.5f, 44f)
 
                             Box(
-                                modifier = Modifier.size(pillPreviewSize),
+                                modifier = Modifier
+                                    .size(pillPreviewSize)
+                                    .padding(previewPad),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (previewBackdropBitmap != null) {
-                                    Image(
-                                        bitmap = previewBackdropBitmap.asImageBitmap(),
-                                        contentDescription = "Diagonal weather pill preview",
-                                        contentScale = ContentScale.FillBounds,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
                                 Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = marginY, end = marginX)
-                                        .size(width = tempBoxW, height = tempBoxH),
+                                    modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = previewTempText,
-                                        fontSize = tempFontSp.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(previewPalette.primaryTextColor),
-                                        maxLines = 1,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(start = marginX, bottom = marginY)
-                                        .size(lobeDiameter),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Image(
-                                        bitmap = previewGlyphBitmap.asImageBitmap(),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(iconSize),
-                                    )
+                                    if (previewBackdropBitmap != null) {
+                                        Image(
+                                            bitmap = previewBackdropBitmap.asImageBitmap(),
+                                            contentDescription = "Diagonal weather pill preview",
+                                            contentScale = ContentScale.FillBounds,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = marginY, end = marginX)
+                                            .size(width = tempBoxW, height = tempBoxH),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = previewTempText,
+                                            fontSize = tempFontSp.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(previewPalette.primaryTextColor),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(start = marginX, bottom = marginY)
+                                            .size(lobeDiameter),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            bitmap = previewGlyphBitmap.asImageBitmap(),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(iconSize),
+                                        )
+                                    }
                                 }
                             }
                             Text(
@@ -388,9 +399,19 @@ private fun WidgetConfigScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
-                            val contentScale = (selectedSizePercent / 100f).coerceIn(0.85f, 1.15f)
+                            val shapePreviewSize = 144.dp
+                            val previewPad = (shapePreviewSize.value * padFrac).dp
+                            val shapeDiameter = (shapePreviewSize.value * fillFrac).coerceAtLeast(48f)
+                            val safeFracs = WidgetBitmapRenderer.shapeSafeContentBoxFractions(selectedShape)
+                            val safeW = (shapeDiameter * safeFracs.first).coerceAtLeast(32f)
+                            val safeH = (shapeDiameter * safeFracs.second).coerceAtLeast(32f)
+                            val safeMin = minOf(safeW, safeH)
+                            val showPlace = safeMin >= 62f
+
                             Box(
-                                modifier = Modifier.size(136.dp),
+                                modifier = Modifier
+                                    .size(shapePreviewSize)
+                                    .padding(previewPad),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (previewBackdropBitmap != null) {
@@ -402,28 +423,31 @@ private fun WidgetConfigScreen(
                                     )
                                 }
                                 Column(
+                                    modifier = Modifier.size(width = safeW.dp, height = safeH.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                 ) {
                                     Image(
                                         bitmap = previewGlyphBitmap.asImageBitmap(),
                                         contentDescription = null,
-                                        modifier = Modifier.size((34f * contentScale).dp),
+                                        modifier = Modifier.size((safeMin * (if (showPlace) 0.34f else 0.40f)).coerceIn(14f, 36f).dp),
                                     )
                                     Text(
                                         text = previewTempText,
-                                        fontSize = (24f * contentScale).sp,
+                                        fontSize = (safeMin * (if (showPlace) 0.22f else 0.26f)).coerceIn(11f, 24f).sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(previewPalette.primaryTextColor),
-                                    )
-                                    Text(
-                                        text = previewPlaceName,
-                                        fontSize = (11f * contentScale).sp,
-                                        color = Color(previewPalette.secondaryTextColor),
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 16.dp),
                                     )
+                                    if (showPlace) {
+                                        Text(
+                                            text = previewPlaceName,
+                                            fontSize = (safeMin * 0.135f).coerceIn(8.5f, 11.5f).sp,
+                                            color = Color(previewPalette.secondaryTextColor),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                             Text(
@@ -509,7 +533,7 @@ private fun WidgetConfigScreen(
                                 selectedSizePercent = WidgetPrefsKeys.clampSizePercent(snapped)
                             },
                             valueRange = WidgetPrefsKeys.MIN_SIZE_PERCENT.toFloat()..WidgetPrefsKeys.MAX_SIZE_PERCENT.toFloat(),
-                            steps = 7,
+                            steps = 14,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),

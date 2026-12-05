@@ -139,31 +139,40 @@ private fun FreeResizingDiagonalPill(
     widthDp: Dp,
     heightDp: Dp,
 ) {
+    // Symmetric outer container padding scales the pill uniformly around the exact center of the
+    // launcher's bounding box across 50%..125% without drifting when the launcher stretches the host.
+    val fillFrac = WidgetBitmapRenderer.computeSlotFillFraction(state.sizePercent)
+    val padFrac = (1f - fillFrac) * 0.5f
+    val outerPadX = (widthDp.value * padFrac).dp
+    val outerPadY = (heightDp.value * padFrac).dp
+    val innerWidthDp = (widthDp.value * fillFrac).coerceAtLeast(48f).dp
+    val innerHeightDp = (heightDp.value * fillFrac).coerceAtLeast(48f).dp
+
     val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(
-        width = widthDp.value,
-        height = heightDp.value,
+        width = innerWidthDp.value,
+        height = innerHeightDp.value,
         sizePercent = state.sizePercent,
     )
     val lobeDiameter = geom.thickness.dp
-    val marginX = geom.marginX.dp
-    val marginY = geom.marginY.dp
+    val innerMarginX = geom.marginX.dp
+    val innerMarginY = geom.marginY.dp
 
     // Spacious diagonal span lets icon & text scale even bolder without risking overlap.
     val isSpaciousSpan = geom.centerDistance >= (geom.thickness * 0.85f)
-    val showHiLo = (widthDp >= 195.dp) && (heightDp >= 130.dp) && (geom.thickness >= 92f) && state.hiLoText.isNotBlank()
-    val showPlace = (geom.thickness >= 130f) && state.placeName.isNotBlank() && state.hasData
+    val showHiLo = (innerWidthDp >= 185.dp) && (innerHeightDp >= 125.dp) && (geom.thickness >= 90f) && state.hiLoText.isNotBlank()
+    val showPlace = (geom.thickness >= 126f) && state.placeName.isNotBlank() && state.hasData
 
     // Bold weather glyph centered dead-on inside the bottom-left semicircular cap, bounded by both
-    // cap diameter and inter-cap separation so it can never overlap the temperature.
-    val iconByCap = geom.thickness * (if (isSpaciousSpan) 0.74f else 0.70f)
-    val iconBySpan = geom.centerDistance * 0.70f
-    val iconSize = minOf(iconByCap, iconBySpan).coerceIn(38f, 124f).dp
+    // cap diameter and inter-cap separation so it never overlaps the temperature at any size.
+    val iconByCap = geom.thickness * (if (isSpaciousSpan) 0.72f else 0.68f)
+    val iconBySpan = geom.centerDistance * 0.68f
+    val iconSize = minOf(iconByCap, iconBySpan).coerceIn(22f, 124f).dp
 
     // Keep the temperature box symmetric with the top-right semicircular cap (lobeDiameter × lobeDiameter)
     // for typical temperatures (<= 4 chars like "5°C", "21°C") so text stays dead-centered on C_TR.
     val tempWidthFactor = if (state.tempText.length >= 5) 1.10f else 1.0f
-    val tempBoxWidth = (lobeDiameter * tempWidthFactor).coerceAtMost((widthDp - (marginX * 2)).coerceAtLeast(56.dp))
-    val tempBoxHeight = lobeDiameter.coerceAtMost((heightDp - (marginY * 2)).coerceAtLeast(48.dp))
+    val tempBoxWidth = (lobeDiameter * tempWidthFactor).coerceAtMost((innerWidthDp - (innerMarginX * 2)).coerceAtLeast(36.dp))
+    val tempBoxHeight = lobeDiameter.coerceAtMost((innerHeightDp - (innerMarginY * 2)).coerceAtLeast(34.dp))
 
     val baseTempRatio = when {
         state.tempText.length >= 5 -> if (isSpaciousSpan) 0.34f else 0.31f
@@ -172,87 +181,93 @@ private fun FreeResizingDiagonalPill(
     }
     val tempByCap = geom.thickness * baseTempRatio
     val tempBySpan = geom.centerDistance * 0.40f
-    val tempFontSp = minOf(tempByCap, tempBySpan).coerceIn(24f, 56f)
-    val metaFontSp = (geom.thickness * 0.13f).coerceIn(11f, 16f)
+    val tempFontSp = minOf(tempByCap, tempBySpan).coerceIn(13.5f, 56f)
+    val metaFontSp = (geom.thickness * 0.13f).coerceIn(10f, 16f)
 
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
-            .clickable(actionStartActivity<MainActivity>()),
+            .clickable(actionStartActivity<MainActivity>())
+            .padding(horizontal = outerPadX, vertical = outerPadY),
         contentAlignment = Alignment.Center,
     ) {
-        if (!colors.isTransparent) {
-            Image(
-                provider = ImageProvider(pillMask),
-                contentDescription = null,
-                contentScale = ContentScale.FillBounds,
-                colorFilter = ColorFilter.tint(colors.container),
-                modifier = GlanceModifier.fillMaxSize(),
-            )
-        }
-
-        // Top-right semicircular cap: dead-centered vertically on C_TR, anchored to TopEnd
         Box(
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .padding(top = marginY, end = marginX),
-            contentAlignment = Alignment.TopEnd,
+            modifier = GlanceModifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
-                modifier = GlanceModifier.size(width = tempBoxWidth, height = tempBoxHeight),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = state.tempText,
-                    style = TextStyle(
-                        color = colors.primaryText,
-                        fontSize = tempFontSp.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 1,
+            if (!colors.isTransparent) {
+                Image(
+                    provider = ImageProvider(pillMask),
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    colorFilter = ColorFilter.tint(colors.container),
+                    modifier = GlanceModifier.fillMaxSize(),
                 )
-                if (showHiLo) {
-                    Text(
-                        text = state.hiLoText,
-                        style = TextStyle(
-                            color = colors.secondaryText,
-                            fontSize = metaFontSp.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                    )
-                }
-                if (showPlace) {
-                    Text(
-                        text = state.placeName,
-                        style = TextStyle(
-                            color = colors.secondaryText,
-                            fontSize = (metaFontSp - 1f).coerceAtLeast(10.5f).sp,
-                        ),
-                        maxLines = 1,
-                    )
-                }
             }
-        }
 
-        // Bottom-left semicircular cap: dead-centered horizontally & vertically on C_BL, anchored to BottomStart
-        if (glyphBitmap != null) {
+            // Top-right semicircular cap: dead-centered on C_TR, anchored directly to inner TopEnd
             Box(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .padding(start = marginX, bottom = marginY),
-                contentAlignment = Alignment.BottomStart,
+                    .padding(top = innerMarginY, end = innerMarginX),
+                contentAlignment = Alignment.TopEnd,
             ) {
-                Box(
-                    modifier = GlanceModifier.size(lobeDiameter),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    modifier = GlanceModifier.size(width = tempBoxWidth, height = tempBoxHeight),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Image(
-                        provider = ImageProvider(glyphBitmap),
-                        contentDescription = state.conditionLabel.ifBlank { state.condition.label },
-                        modifier = GlanceModifier.size(iconSize),
+                    Text(
+                        text = state.tempText,
+                        style = TextStyle(
+                            color = colors.primaryText,
+                            fontSize = tempFontSp.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
                     )
+                    if (showHiLo) {
+                        Text(
+                            text = state.hiLoText,
+                            style = TextStyle(
+                                color = colors.secondaryText,
+                                fontSize = metaFontSp.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                    if (showPlace) {
+                        Text(
+                            text = state.placeName,
+                            style = TextStyle(
+                                color = colors.secondaryText,
+                                fontSize = (metaFontSp - 1f).coerceAtLeast(9.5f).sp,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // Bottom-left semicircular cap: dead-centered on C_BL, anchored directly to inner BottomStart
+            if (glyphBitmap != null) {
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .padding(start = innerMarginX, bottom = innerMarginY),
+                    contentAlignment = Alignment.BottomStart,
+                ) {
+                    Box(
+                        modifier = GlanceModifier.size(lobeDiameter),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            provider = ImageProvider(glyphBitmap),
+                            contentDescription = state.conditionLabel.ifBlank { state.condition.label },
+                            modifier = GlanceModifier.size(iconSize),
+                        )
+                    }
                 }
             }
         }

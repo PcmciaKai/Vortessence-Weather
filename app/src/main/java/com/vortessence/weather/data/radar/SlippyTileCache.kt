@@ -19,13 +19,24 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
 
+enum class TileLayer {
+    /** Opaque basemap terrain/canvas tile (decoded as compact RGB_565). */
+    BASEMAP,
+
+    /** Transparent reference label overlay tile (decoded as unenhanced ARGB_8888). */
+    LABELS,
+
+    /** Transparent precipitation radar tile (decoded as ARGB_8888 + color-enhanced). */
+    RADAR,
+}
+
 /**
- * Memory-bounded LRU cache for slippy map and rain radar tiles.
+ * Memory-bounded LRU cache for slippy map, reference label, and rain radar tiles.
  *
  * Key properties:
- * - Separate basemap (10 MB) and radar (14 MB) caches so radar playback frames never evict
- *   underlying map tiles and cause missing squares / flicker.
- * - Uses RGB_565 for opaque basemap tiles (50% less RAM) and ARGB_8888 for radar overlays.
+ * - Separate basemap+labels (12 MB) and radar (14 MB) caches so radar playback frames never evict
+ *   underlying map or label tiles and cause missing squares / flicker.
+ * - Uses RGB_565 for opaque basemap tiles (50% less RAM) and ARGB_8888 for labels/radar overlays.
  * - Enhances RainViewer radar pixels once on the background IO thread (remapping murky beige-grey
  *   drizzle into crisp cyan) and collapses fully transparent radar tiles into a 1x1 sentinel
  *   bitmap (~4 bytes instead of 256 KB), drastically reducing RAM during animation.
@@ -56,13 +67,15 @@ class SlippyTileCache(
     private val _cacheRevision = MutableStateFlow(0L)
     val cacheRevision: StateFlow<Long> = _cacheRevision.asStateFlow()
 
-    fun getCached(url: String, opaqueBasemap: Boolean): Bitmap? =
-        if (opaqueBasemap) basemapCache[url] else radarCache[url]
+    fun getCached(url: String, layer: TileLayer): Bitmap? = when (layer) {
+        TileLayer.BASEMAP, TileLayer.LABELS -> basemapCache[url]
+        TileLayer.RADAR -> radarCache[url]
+    }
 
     fun isEmptyRadarTile(bitmap: Bitmap): Boolean = (bitmap.width <= 1) && (bitmap.height <= 1)
 
-    suspend fun fetchTile(url: String, opaqueBasemap: Boolean): Bitmap? {
-        getCached(url, opaqueBasemap)?.let { return it }
+    suspend fun fetchTile(url: String, layer: TileLayer): Bitmap? {
+        getCached(url, layer)?.let { return it }
 
         inFlight[url]?.let { return it.await() }
 
@@ -75,16 +88,15 @@ class SlippyTileCache(
         fetchScope.launch {
             try {
                 val bytes = fetchBytesWithSingleRetry(url)
-                val decoded = if (opaqueBasemap) {
-                    decodeBasemapTile(bytes)
-                } else {
-                    decodeAndEnhanceRadarTile(bytes)
+                val decoded = when (layer) {
+                    TileLayer.BASEMAP -> decodeBasemapTile(bytes)
+                    TileLayer.LABELS -> decodeTransparentOverlayTile(bytes)
+                    TileLayer.RADAR -> decodeAndEnhanceRadarTile(bytes)
                 }
                 if (decoded != null) {
-                    if (opaqueBasemap) {
-                        basemapCache.put(url, decoded)
-                    } else {
-                        radarCache.put(url, decoded)
+                    when (layer) {
+                        TileLayer.BASEMAP, TileLayer.LABELS -> basemapCache.put(url, decoded)
+                        TileLayer.RADAR -> radarCache.put(url, decoded)
                     }
                     _cacheRevision.update { it + 1L }
                 }
@@ -115,6 +127,14 @@ class SlippyTileCache(
     private fun decodeBasemapTile(bytes: ByteArray): Bitmap? {
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.RGB_565
+            inMutable = false
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    private fun decodeTransparentOverlayTile(bytes: ByteArray): Bitmap? {
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = false
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
@@ -151,7 +171,7 @@ class SlippyTileCache(
     }
 
     companion object {
-        private const val BASEMAP_CACHE_KB = 10 * 1024 // ~80 RGB_565 basemap tiles
+        private const val BASEMAP_CACHE_KB = 12 * 1024 // basemap + transparent reference labels
         private const val RADAR_CACHE_KB = 14 * 1024   // ~55 non-empty radar tiles + empty sentinels
         private val RETRY_DELAY = 350.milliseconds
     }

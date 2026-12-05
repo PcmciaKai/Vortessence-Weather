@@ -50,6 +50,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,12 +94,15 @@ import com.vortessence.weather.ui.weather.components.HourlyEnsembleGraphCard
 import com.vortessence.weather.ui.weather.components.PollenCard
 import com.vortessence.weather.ui.weather.components.StylizedWeatherBackground
 import com.vortessence.weather.ui.weather.components.SunMoonCard
+import com.vortessence.weather.ui.weather.components.TimeFormatHelper
 import com.vortessence.weather.ui.weather.components.WarningsDetailSheet
 import com.vortessence.weather.ui.weather.components.WeatherConditionGlyph
 import com.vortessence.weather.ui.weather.components.WeatherWarningsBanner
 import com.vortessence.weather.ui.weather.components.skyPaletteFor
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.time.Duration.Companion.minutes
 
 @Composable
 fun WeatherHomeScreen(
@@ -104,6 +110,7 @@ fun WeatherHomeScreen(
     radarClient: RainViewerRadarClient? = null,
     tileCache: SlippyTileCache? = null,
     onLoadPlace: (WeatherPlace, Boolean) -> Unit,
+    onRefreshPlace: (WeatherPlace) -> Unit,
     onSavePlace: (WeatherPlace) -> Unit,
     onSetFixedHome: (WeatherPlace) -> Unit,
     onClearPreview: () -> Unit,
@@ -198,7 +205,7 @@ fun WeatherHomeScreen(
                         skyContentColor = skyPalette.onSkyPrimary,
                         skySecondaryColor = skyPalette.onSkySecondary,
                         innerPadding = innerPadding,
-                        onRefresh = { onLoadPlace(previewPlace, true) },
+                        onRefresh = { onRefreshPlace(previewPlace) },
                         onSavePreview = { onSavePlace(previewPlace) },
                         onPinPreviewAsHome = { onSetFixedHome(previewPlace) },
                         onOpenRadar = { onOpenRadar(previewPlace) },
@@ -237,7 +244,7 @@ fun WeatherHomeScreen(
                             skyContentColor = skyPalette.onSkyPrimary,
                             skySecondaryColor = skyPalette.onSkySecondary,
                             innerPadding = innerPadding,
-                            onRefresh = { onLoadPlace(place, true) },
+                            onRefresh = { onRefreshPlace(place) },
                             onSavePreview = {},
                             onPinPreviewAsHome = {},
                             onOpenRadar = { onOpenRadar(place) },
@@ -630,6 +637,27 @@ private fun HeroWeatherSection(
 ) {
     val current = snapshot.current
     val today = snapshot.daily.firstOrNull()
+    val context = LocalContext.current
+    val locale = LocalLocale.current.platformLocale
+    val use24Hour = remember(units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+
+    var nowEpochSec by remember(snapshot.fetchedAtEpochSec) {
+        mutableLongStateOf(maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec))
+    }
+    LaunchedEffect(snapshot.fetchedAtEpochSec) {
+        while (true) {
+            delay(1.minutes)
+            nowEpochSec = maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec)
+        }
+    }
+    val updatedLabel = remember(snapshot.fetchedAtEpochSec, nowEpochSec, use24Hour, locale) {
+        TimeFormatHelper.formatLastUpdated(
+            fetchedAtEpochSec = snapshot.fetchedAtEpochSec,
+            nowEpochSec = nowEpochSec,
+            use24Hour = use24Hour,
+            locale = locale,
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -693,6 +721,13 @@ private fun HeroWeatherSection(
                 color = secondaryColor.copy(alpha = 0.9f),
             )
         }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = updatedLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = secondaryColor.copy(alpha = 0.82f),
+        )
 
         if (warningNote != null) {
             Spacer(modifier = Modifier.height(6.dp))
@@ -927,6 +962,7 @@ private fun WeatherHomeScreenPreview() {
                 weatherByPlaceId = mapOf(place.id to PlaceWeatherState.Loaded(snapshot)),
             ),
             onLoadPlace = { _, _ -> },
+            onRefreshPlace = {},
             onSavePlace = {},
             onSetFixedHome = {},
             onClearPreview = {},

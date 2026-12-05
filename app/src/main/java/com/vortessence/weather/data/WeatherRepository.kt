@@ -97,13 +97,13 @@ class WeatherRepository(
         }
     }
 
-    suspend fun enableCurrentLocationMode(): WeatherPlace? {
+    suspend fun enableCurrentLocationMode(forceFresh: Boolean = false): WeatherPlace? {
         settingsRepository.setLocationMode(LocationMode.CURRENT_LOCATION)
-        return refreshCurrentLocationPlace()
+        return refreshCurrentLocationPlace(forceFresh = forceFresh)
     }
 
-    suspend fun refreshCurrentLocationPlace(): WeatherPlace? {
-        val resolved = locationProvider.getCurrentWeatherPlace() ?: return null
+    suspend fun refreshCurrentLocationPlace(forceFresh: Boolean = false): WeatherPlace? {
+        val resolved = locationProvider.getCurrentWeatherPlace(forceFresh = forceFresh) ?: return null
         database.upsertPlace(resolved)
         return resolved
     }

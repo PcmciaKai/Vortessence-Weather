@@ -2,6 +2,7 @@ package com.vortessence.weather.ui.weather.components
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
 
@@ -36,5 +37,28 @@ class TimeFormatHelperTest {
         assertEquals("0h 0m", TimeFormatHelper.formatDurationHoursMinutes(-50L))
         assertEquals("+2m", TimeFormatHelper.formatDeltaMinutes(135L))
         assertEquals("-45s", TimeFormatHelper.formatDeltaMinutes(-45L))
+    }
+
+    @Test
+    fun formatLastUpdated_formatsJustNowMinutesSameDayAndPreviousDay() {
+        val zone = ZoneId.of("Europe/Berlin")
+        val fetched = ZonedDateTime.parse("2026-06-15T12:30:00Z").toEpochSecond() // 14:30 Berlin
+
+        assertEquals(
+            "Updated just now • 14:30",
+            TimeFormatHelper.formatLastUpdated(fetched, fetched + 25L, use24Hour = true, zoneId = zone, locale = Locale.US),
+        )
+        assertEquals(
+            "Updated 12m ago • 14:30",
+            TimeFormatHelper.formatLastUpdated(fetched, fetched + 12 * 60L, use24Hour = true, zoneId = zone, locale = Locale.US),
+        )
+        assertEquals(
+            "Updated 2:30 PM",
+            TimeFormatHelper.formatLastUpdated(fetched, fetched + 2 * 3600L, use24Hour = false, zoneId = zone, locale = Locale.US),
+        )
+        assertEquals(
+            "Updated 15 Jun, 14:30",
+            TimeFormatHelper.formatLastUpdated(fetched, fetched + 24 * 3600L, use24Hour = true, zoneId = zone, locale = Locale.US),
+        )
     }
 }

@@ -88,4 +88,30 @@ object TimeFormatHelper {
             else -> "$sign${absSeconds}s"
         }
     }
+
+    /**
+     * Formats a concise human-readable "Updated …" string in the user's local device timezone.
+     */
+    fun formatLastUpdated(
+        fetchedAtEpochSec: Long,
+        nowEpochSec: Long,
+        use24Hour: Boolean,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val fetchedZdt = Instant.ofEpochSecond(fetchedAtEpochSec).atZone(zoneId)
+        val nowZdt = Instant.ofEpochSecond(nowEpochSec).atZone(zoneId)
+        val timePattern = if (use24Hour) "HH:mm" else "h:mm a"
+        val timeStr = fetchedZdt.format(DateTimeFormatter.ofPattern(timePattern, locale))
+        val ageSec = (nowEpochSec - fetchedAtEpochSec).coerceAtLeast(0L)
+        return when {
+            ageSec < 60L -> "Updated just now • $timeStr"
+            ageSec < 3600L -> "Updated ${ageSec / 60L}m ago • $timeStr"
+            fetchedZdt.toLocalDate() == nowZdt.toLocalDate() -> "Updated $timeStr"
+            else -> {
+                val dateStr = fetchedZdt.format(DateTimeFormatter.ofPattern("d MMM", locale))
+                "Updated $dateStr, $timeStr"
+            }
+        }
+    }
 }

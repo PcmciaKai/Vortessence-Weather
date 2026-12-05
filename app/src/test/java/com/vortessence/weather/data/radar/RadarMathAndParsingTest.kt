@@ -65,18 +65,65 @@ class RadarMathAndParsingTest {
     }
 
     @Test
-    fun webMercator_computeVisibleTilesWrapsAntimeridianAndSkipsInvalidY() {
+    fun webMercator_strictBorderClampingPreventsPanningPastWorldEdges() {
+        val vpW = 1080.0
+        val vpH = 2200.0
+        val tilePx = 512.0
+
+        // Dragging aggressively North-West (panDx = +50_000, panDy = +50_000) stops at top-left border
+        val nw = WebMercatorMath.panAndZoomAroundFocalPoint(
+            centerLat = 50.0,
+            centerLon = 8.0,
+            currentZoom = 5.0,
+            zoomScaleFactor = 1.0,
+            panDx = 50_000.0,
+            panDy = 50_000.0,
+            focalX = vpW * 0.5,
+            focalY = vpH * 0.5,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
+            tileDisplaySizePx = tilePx,
+        )
+        val nwCenterPx = WebMercatorMath.latLonToWorldPixel(nw.first, nw.second, nw.third, tilePx)
+        assertEquals(vpW * 0.5, nwCenterPx.x, 1.0)
+        assertEquals(vpH * 0.5, nwCenterPx.y, 1.0)
+
+        // Dragging aggressively South-East (panDx = -50_000, panDy = -50_000) stops at bottom-right border
+        val se = WebMercatorMath.panAndZoomAroundFocalPoint(
+            centerLat = -20.0,
+            centerLon = 100.0,
+            currentZoom = 5.0,
+            zoomScaleFactor = 1.0,
+            panDx = -50_000.0,
+            panDy = -50_000.0,
+            focalX = vpW * 0.5,
+            focalY = vpH * 0.5,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
+            tileDisplaySizePx = tilePx,
+        )
+        val worldSize = tilePx * Math.pow(2.0, se.third)
+        val seCenterPx = WebMercatorMath.latLonToWorldPixel(se.first, se.second, se.third, tilePx)
+        assertEquals(worldSize - vpW * 0.5, seCenterPx.x, 1.0)
+        assertEquals(worldSize - vpH * 0.5, seCenterPx.y, 1.0)
+
+        // All visible tiles remain strictly inside [0, 2^z) and cover the full viewport
         val tiles = WebMercatorMath.computeVisibleTiles(
-            centerLat = 0.0,
-            centerLon = 179.5,
-            zoomFloat = 4.0,
-            viewportWidthPx = 800f,
-            viewportHeightPx = 600f,
+            centerLat = nw.first,
+            centerLon = nw.second,
+            zoomFloat = nw.third,
+            viewportWidthPx = vpW.toFloat(),
+            viewportHeightPx = vpH.toFloat(),
+            tileDisplaySizePx = tilePx,
         )
         assertTrue(tiles.isNotEmpty())
-        assertTrue(tiles.all { it.x in 0 until 16 && it.y in 0 until 16 })
-        // Should wrap across 15 -> 0
-        assertTrue(tiles.any { it.x == 15 } && tiles.any { it.x == 0 })
+        assertTrue(tiles.all { it.x in 0 until 32 && it.y in 0 until 32 })
+        assertTrue(tiles.minOf { it.screenLeft } <= 1f)
+        assertTrue(tiles.minOf { it.screenTop } <= 1f)
+
+        // Effective min zoom always ensures worldSize >= max(vpW, vpH) even at 256px tile size
+        val minZ = WebMercatorMath.effectiveMinZoom(vpW, vpH, 256.0)
+        assertTrue(256.0 * Math.pow(2.0, minZ) >= vpH - 0.1)
     }
 
     @Test
@@ -259,13 +306,24 @@ class RadarMathAndParsingTest {
     }
 
     @Test
-    fun basemapTileUrl_usesKeylessBkgTopPlusOpenWithWmtsZYXOrder() {
-        val url = RainViewerRadarClient.basemapTileUrl(z = 6, x = 34, y = 21, darkStyle = false)
+    fun basemapAndLabelsTileUrls_useKeylessEsriGrayCanvasWithZYXOrder() {
+        val lightBase = RainViewerRadarClient.basemapTileUrl(z = 6, x = 34, y = 21, darkStyle = false)
         assertEquals(
-            "https://sgx.geodatenzentrum.de/wmts_topplus_open/tile/1.0.0/web_grau/default/WEBMERCATOR/6/21/34.png",
-            url,
+            "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/6/21/34",
+            lightBase,
         )
-        assertFalse(url.contains("cartocdn"))
+        val darkBase = RainViewerRadarClient.basemapTileUrl(z = 6, x = 34, y = 21, darkStyle = true)
+        assertEquals(
+            "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/6/21/34",
+            darkBase,
+        )
+        val darkLabels = RainViewerRadarClient.labelsTileUrl(z = 6, x = 34, y = 21, darkStyle = true)
+        assertEquals(
+            "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/6/21/34",
+            darkLabels,
+        )
+        assertFalse(lightBase.contains("cartocdn"))
+        assertFalse(lightBase.contains("geodatenzentrum"))
     }
 
     @Test

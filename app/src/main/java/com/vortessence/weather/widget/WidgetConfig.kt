@@ -84,9 +84,9 @@ data class WidgetDisplayState(
 )
 
 object WidgetPrefsKeys {
-    const val MIN_SIZE_PERCENT = 75
+    const val MIN_SIZE_PERCENT = 50
     const val DEFAULT_SIZE_PERCENT = 100
-    const val MAX_SIZE_PERCENT = 115
+    const val MAX_SIZE_PERCENT = 125
 
     val REVISION = intPreferencesKey("w_revision")
     val SHAPE = stringPreferencesKey("w_shape")

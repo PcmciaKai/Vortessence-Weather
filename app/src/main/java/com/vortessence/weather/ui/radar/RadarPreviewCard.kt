@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.unit.dp
 import com.vortessence.weather.core.model.UnitPreferences
-import com.vortessence.weather.data.radar.RadarTimeline
 import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
@@ -53,10 +52,10 @@ fun RadarPreviewCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var timeline by remember { mutableStateOf<RadarTimeline?>(null) }
+    var timeline by remember(radarClient) { mutableStateOf(radarClient?.peekCachedTimeline()) }
 
     LaunchedEffect(radarClient) {
-        if (radarClient != null) {
+        if ((radarClient != null) && (timeline == null)) {
             timeline = runCatching { radarClient.getTimeline(forceRefresh = false) }.getOrNull()
         }
     }

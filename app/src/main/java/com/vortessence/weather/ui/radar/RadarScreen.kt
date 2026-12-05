@@ -68,9 +68,9 @@ import com.vortessence.weather.R
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.data.radar.RadarFrame
 import com.vortessence.weather.data.radar.RadarFrameKind
-import com.vortessence.weather.data.radar.RadarTimeline
 import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
+import com.vortessence.weather.data.radar.TileLayer
 import com.vortessence.weather.data.radar.WebMercatorMath
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
 import kotlinx.coroutines.CancellationException
@@ -112,14 +112,15 @@ fun RadarScreen(
     var zoom by remember { mutableDoubleStateOf(DEFAULT_RADAR_ZOOM) }
     var mapViewport by remember { mutableStateOf(IntSize.Zero) }
 
-    var timeline by remember { mutableStateOf<RadarTimeline?>(null) }
-    var isLoading by remember { mutableStateOf(value = true) }
+    val initialTimeline = remember(radarClient) { radarClient.peekCachedTimeline() }
+    var timeline by remember(radarClient) { mutableStateOf(initialTimeline) }
+    var isLoading by remember(radarClient) { mutableStateOf(value = initialTimeline == null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     // Non-moving by default
     var isPlaying by remember { mutableStateOf(value = false) }
-    var selectedFrameIndex by remember { mutableIntStateOf(0) }
+    var selectedFrameIndex by remember(radarClient) { mutableIntStateOf(initialTimeline?.latestObservedIndex ?: 0) }
 
     val context = LocalContext.current
     val locale = LocalLocale.current.platformLocale
@@ -188,8 +189,8 @@ fun RadarScreen(
                         .toList()
                     coroutineScope {
                         for (url in urls) {
-                            if (tileCache.getCached(url, opaqueBasemap = false) == null) {
-                                launch { tileCache.fetchTile(url, opaqueBasemap = false) }
+                            if (tileCache.getCached(url, TileLayer.RADAR) == null) {
+                                launch { tileCache.fetchTile(url, TileLayer.RADAR) }
                             }
                         }
                     }
@@ -360,14 +361,38 @@ fun RadarScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SmallFloatingActionButton(
-                    onClick = { zoom = (zoom + 1.0).coerceAtMost(WebMercatorMath.MAX_ZOOM.toDouble()) },
+                    onClick = {
+                        val clamped = WebMercatorMath.clampCameraToBounds(
+                            centerLat = centerLat,
+                            centerLon = centerLon,
+                            zoom = zoom + 1.0,
+                            viewportWidthPx = mapViewport.width.toDouble(),
+                            viewportHeightPx = mapViewport.height.toDouble(),
+                            tileDisplaySizePx = tileDisplaySizePx,
+                        )
+                        centerLat = clamped.first
+                        centerLon = clamped.second
+                        zoom = clamped.third
+                    },
                     containerColor = overlayContainerColor,
                     contentColor = overlayContentColor,
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = "Zoom in")
                 }
                 SmallFloatingActionButton(
-                    onClick = { zoom = (zoom - 1.0).coerceAtLeast(WebMercatorMath.MIN_ZOOM.toDouble()) },
+                    onClick = {
+                        val clamped = WebMercatorMath.clampCameraToBounds(
+                            centerLat = centerLat,
+                            centerLon = centerLon,
+                            zoom = zoom - 1.0,
+                            viewportWidthPx = mapViewport.width.toDouble(),
+                            viewportHeightPx = mapViewport.height.toDouble(),
+                            tileDisplaySizePx = tileDisplaySizePx,
+                        )
+                        centerLat = clamped.first
+                        centerLon = clamped.second
+                        zoom = clamped.third
+                    },
                     containerColor = overlayContainerColor,
                     contentColor = overlayContentColor,
                 ) {
@@ -375,9 +400,17 @@ fun RadarScreen(
                 }
                 SmallFloatingActionButton(
                     onClick = {
-                        centerLat = latitude
-                        centerLon = longitude
-                        zoom = DEFAULT_RADAR_ZOOM
+                        val clamped = WebMercatorMath.clampCameraToBounds(
+                            centerLat = latitude,
+                            centerLon = longitude,
+                            zoom = DEFAULT_RADAR_ZOOM,
+                            viewportWidthPx = mapViewport.width.toDouble(),
+                            viewportHeightPx = mapViewport.height.toDouble(),
+                            tileDisplaySizePx = tileDisplaySizePx,
+                        )
+                        centerLat = clamped.first
+                        centerLon = clamped.second
+                        zoom = clamped.third
                     },
                     containerColor = overlayContainerColor,
                     contentColor = overlayContentColor,
@@ -498,9 +531,9 @@ fun RadarScreen(
                                 maxLines = 1,
                             )
                             val scopeLabel = if (timeline?.hasForecastFrames == true) {
-                                "Past & Forecast • BKG / OSM / RainViewer"
+                                "Past & Forecast • Esri / OSM / RainViewer"
                             } else {
-                                "Past 2h • BKG / OSM / RainViewer"
+                                "Past 2h • Esri / OSM / RainViewer"
                             }
                             Text(
                                 text = scopeLabel,

@@ -39,8 +39,20 @@ class RainViewerRadarClient(
     private val networkClient: NetworkClient,
 ) {
     private val mutex = Mutex()
+    @Volatile
     private var cachedTimeline: RadarTimeline? = null
+    @Volatile
     private var cachedAtEpochSec: Long = 0L
+
+    /**
+     * Synchronously returns the currently cached radar timeline if still fresh, allowing
+     * UI previews to render immediately on frame 0 without flashing blank during navigation.
+     */
+    fun peekCachedTimeline(): RadarTimeline? {
+        val existing = cachedTimeline ?: return null
+        val age = Instant.now().epochSecond - cachedAtEpochSec
+        return if (age < TIMELINE_CACHE_TTL_SEC) existing else null
+    }
 
     suspend fun getTimeline(forceRefresh: Boolean = false): RadarTimeline = mutex.withLock {
         val now = Instant.now().epochSecond
@@ -74,14 +86,23 @@ class RainViewerRadarClient(
         }
 
         /**
-         * Keyless global open-data greyscale basemap tiles from BKG TopPlusOpen (dl-de/by-2-0,
-         * combining official German geodata with OpenStreetMap globally; zero API key required).
-         * Note: WMTS coordinate order is `{z}/{y}/{x}`. Dark mode is applied client-side via a
-         * Canvas ColorMatrix filter so both light and dark styles work with one keyless tile cache.
+         * Keyless, simplified, uncluttered World Light/Dark Gray Canvas basemap tiles (Esri ArcGIS
+         * Online, `{z}/{y}/{x}` order). Native light and dark styles remove visual topographic
+         * noise so precipitation overlays stand out clearly without client-side inversion.
          */
-        @Suppress("UNUSED_PARAMETER")
-        fun basemapTileUrl(z: Int, x: Int, y: Int, darkStyle: Boolean = false): String =
-            "https://sgx.geodatenzentrum.de/wmts_topplus_open/tile/1.0.0/web_grau/default/WEBMERCATOR/$z/$y/$x.png"
+        fun basemapTileUrl(z: Int, x: Int, y: Int, darkStyle: Boolean = false): String {
+            val layer = if (darkStyle) "World_Dark_Gray_Base" else "World_Light_Gray_Base"
+            return "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/$layer/MapServer/tile/$z/$y/$x"
+        }
+
+        /**
+         * Sparse, international (English) transparent city & border reference labels drawn ABOVE
+         * the precipitation radar layer so place names remain readable even under heavy rain.
+         */
+        fun labelsTileUrl(z: Int, x: Int, y: Int, darkStyle: Boolean = false): String {
+            val layer = if (darkStyle) "World_Dark_Gray_Reference" else "World_Light_Gray_Reference"
+            return "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/$layer/MapServer/tile/$z/$y/$x"
+        }
 
         internal fun parseTimeline(rawJson: String, json: Json): RadarTimeline {
             val dto = json.decodeFromString<RainViewerMapsDto>(rawJson)

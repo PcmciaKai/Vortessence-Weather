@@ -161,6 +161,38 @@ class WeatherViewModel(
         }
     }
 
+    /**
+     * Pull-to-refresh entry point. When refreshing the active current-location page (and location
+     * permission is granted), requests a fresh OS location fix first so coordinates and city name
+     * update before re-fetching the weather ensemble.
+     */
+    fun refreshPlace(place: WeatherPlace) {
+        val isPreview = _uiState.value.previewPlace?.id == place.id
+        if ((!isPreview) && place.isCurrentLocation && locationProvider.hasLocationPermission()) {
+            inFlightLoads[place.id]?.cancel()
+            val job = viewModelScope.launch {
+                _uiState.update { state ->
+                    val nextState = when (val existing = state.weatherByPlaceId[place.id]) {
+                        is PlaceWeatherState.Loaded -> existing.copy(isRefreshing = true)
+                        else -> PlaceWeatherState.Loading
+                    }
+                    state.copy(
+                        isResolvingLocation = true,
+                        weatherByPlaceId = state.weatherByPlaceId + (place.id to nextState),
+                    )
+                }
+                val resolved = runCatching {
+                    repository.refreshCurrentLocationPlace(forceFresh = true)
+                }.getOrNull() ?: place
+                _uiState.update { it.copy(isResolvingLocation = false) }
+                fetchAndStoreWeather(resolved, forceRefresh = true, persistToCache = true)
+            }
+            inFlightLoads[place.id] = job
+        } else {
+            loadWeather(place, forceRefresh = true, persistToCache = !isPreview)
+        }
+    }
+
     fun loadWeather(
         place: WeatherPlace,
         forceRefresh: Boolean = false,
@@ -177,30 +209,37 @@ class WeatherViewModel(
                 }
                 state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to nextState))
             }
-
-            val result = repository.getWeather(
-                place = place,
-                forceRefresh = forceRefresh,
-                persistToCache = persistToCache,
-            )
-
-            _uiState.update { state ->
-                val next = when (result) {
-                    is WeatherLoadResult.Success -> PlaceWeatherState.Loaded(
-                        snapshot = result.snapshot,
-                        isRefreshing = false,
-                        isStale = result.isStale,
-                        warningNote = result.warningNote,
-                    )
-                    is WeatherLoadResult.Error -> PlaceWeatherState.Error(result.message)
-                }
-                state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to next))
-            }
-            if ((result is WeatherLoadResult.Success) && persistToCache) {
-                WeatherWidgetUpdater.updateAllWeatherWidgets(appContext)
-            }
+            fetchAndStoreWeather(place, forceRefresh = forceRefresh, persistToCache = persistToCache)
         }
         inFlightLoads[place.id] = job
+    }
+
+    private suspend fun fetchAndStoreWeather(
+        place: WeatherPlace,
+        forceRefresh: Boolean,
+        persistToCache: Boolean,
+    ) {
+        val result = repository.getWeather(
+            place = place,
+            forceRefresh = forceRefresh,
+            persistToCache = persistToCache,
+        )
+
+        _uiState.update { state ->
+            val next = when (result) {
+                is WeatherLoadResult.Success -> PlaceWeatherState.Loaded(
+                    snapshot = result.snapshot,
+                    isRefreshing = false,
+                    isStale = result.isStale,
+                    warningNote = result.warningNote,
+                )
+                is WeatherLoadResult.Error -> PlaceWeatherState.Error(result.message)
+            }
+            state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to next))
+        }
+        if ((result is WeatherLoadResult.Success) && persistToCache) {
+            WeatherWidgetUpdater.updateAllWeatherWidgets(appContext)
+        }
     }
 
     fun openTemporaryPreview(place: WeatherPlace) {
@@ -295,7 +334,7 @@ class WeatherViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isResolvingLocation = true, locationMessage = null) }
-            val resolved = repository.enableCurrentLocationMode()
+            val resolved = repository.enableCurrentLocationMode(forceFresh = true)
             if (resolved != null) {
                 _uiState.update {
                     it.copy(

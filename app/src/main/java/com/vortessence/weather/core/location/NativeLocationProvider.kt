@@ -46,13 +46,15 @@ class NativeLocationProvider(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun getCurrentWeatherPlace(): WeatherPlace? {
+    suspend fun getCurrentWeatherPlace(forceFresh: Boolean = false): WeatherPlace? {
         if (!hasLocationPermission()) return null
         val manager = locationManager ?: return null
 
-        val location = findRecentLastKnownLocation(manager)
-            ?: requestFreshLocation(manager)
-            ?: return null
+        val location = if (forceFresh) {
+            requestFreshLocation(manager) ?: findRecentLastKnownLocation(manager)
+        } else {
+            findRecentLastKnownLocation(manager) ?: requestFreshLocation(manager)
+        } ?: return null
 
         val address = reverseGeocode(location.latitude, location.longitude)
         val cityName = address?.locality

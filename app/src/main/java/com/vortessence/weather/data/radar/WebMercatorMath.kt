@@ -169,6 +169,56 @@ object WebMercatorMath {
     }
 
     /**
+     * Computes the minimum zoom level required so the entire world map covers `[viewportWidthPx]`
+     * and `[viewportHeightPx]` with zero exposed blank borders.
+     */
+    fun effectiveMinZoom(
+        viewportWidthPx: Double,
+        viewportHeightPx: Double,
+        tileDisplaySizePx: Double = TILE_SIZE.toDouble(),
+    ): Double {
+        val safeTilePx = tileDisplaySizePx.coerceAtLeast(64.0)
+        if ((viewportWidthPx <= 0.0) || (viewportHeightPx <= 0.0)) return MIN_ZOOM.toDouble()
+        val maxVp = maxOf(viewportWidthPx, viewportHeightPx)
+        val minCoverZoom = ln((maxVp / safeTilePx).coerceAtLeast(1.0)) / ln(2.0)
+        return maxOf(MIN_ZOOM.toDouble(), minCoverZoom).coerceAtMost(MAX_ZOOM.toDouble())
+    }
+
+    /**
+     * Clamps the camera `(centerLat, centerLon, zoom)` so the viewport edges never extend past
+     * the North, South, East, or West borders of the Web Mercator world map.
+     */
+    fun clampCameraToBounds(
+        centerLat: Double,
+        centerLon: Double,
+        zoom: Double,
+        viewportWidthPx: Double,
+        viewportHeightPx: Double,
+        tileDisplaySizePx: Double = TILE_SIZE.toDouble(),
+    ): Triple<Double, Double, Double> {
+        val safeTilePx = tileDisplaySizePx.coerceAtLeast(64.0)
+        val minZoom = effectiveMinZoom(viewportWidthPx, viewportHeightPx, safeTilePx)
+        val clampedZoom = zoom.coerceIn(minZoom, MAX_ZOOM.toDouble())
+        val worldSize = safeTilePx * 2.0.pow(clampedZoom)
+        val centerPx = latLonToWorldPixel(centerLat, centerLon, clampedZoom, safeTilePx)
+
+        val halfW = (viewportWidthPx * 0.5).coerceAtLeast(0.0)
+        val halfH = (viewportHeightPx * 0.5).coerceAtLeast(0.0)
+        val clampedX = if ((halfW * 2.0) >= worldSize) {
+            worldSize * 0.5
+        } else {
+            centerPx.x.coerceIn(halfW, worldSize - halfW)
+        }
+        val clampedY = if ((halfH * 2.0) >= worldSize) {
+            worldSize * 0.5
+        } else {
+            centerPx.y.coerceIn(halfH, worldSize - halfH)
+        }
+        val clampedGeo = worldPixelToLatLon(clampedX, clampedY, clampedZoom, safeTilePx)
+        return Triple(clampedGeo.latitude, clampedGeo.longitude, clampedZoom)
+    }
+
+    /**
      * Computes all slippy tiles intersecting a viewport centered at ([centerLat], [centerLon])
      * with fractional [zoomFloat] and size [viewportWidthPx] x [viewportHeightPx].
      */
@@ -183,13 +233,24 @@ object WebMercatorMath {
         if (viewportWidthPx <= 0f || viewportHeightPx <= 0f) return emptyList()
 
         val safeTilePx = tileDisplaySizePx.coerceAtLeast(64.0)
-        val clampedZoom = zoomFloat.coerceIn(MIN_ZOOM.toDouble(), MAX_ZOOM.toDouble())
+        val clamped = clampCameraToBounds(
+            centerLat = centerLat,
+            centerLon = centerLon,
+            zoom = zoomFloat,
+            viewportWidthPx = viewportWidthPx.toDouble(),
+            viewportHeightPx = viewportHeightPx.toDouble(),
+            tileDisplaySizePx = safeTilePx,
+        )
+        val safeLat = clamped.first
+        val safeLon = clamped.second
+        val clampedZoom = clamped.third
         val tileZoom = floor(clampedZoom).toInt().coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val tileCount = 1 shl tileZoom
         val scaleFactor = 2.0.pow(clampedZoom - tileZoom)
         val drawSize = (safeTilePx * scaleFactor).toFloat()
 
         // World pixel position of the viewport center at discrete tileZoom, then scaled by scaleFactor
-        val centerAtTileZ = latLonToWorldPixel(centerLat, centerLon, tileZoom.toDouble(), safeTilePx)
+        val centerAtTileZ = latLonToWorldPixel(safeLat, safeLon, tileZoom.toDouble(), safeTilePx)
         val centerScaledX = centerAtTileZ.x * scaleFactor
         val centerScaledY = centerAtTileZ.y * scaleFactor
 
@@ -198,10 +259,10 @@ object WebMercatorMath {
         val rightScaledX = centerScaledX + (viewportWidthPx * 0.5)
         val bottomScaledY = centerScaledY + (viewportHeightPx * 0.5)
 
-        val minTileX = floor(leftScaledX / drawSize).toInt()
-        val maxTileX = floor(rightScaledX / drawSize).toInt()
-        val minTileY = floor(topScaledY / drawSize).toInt()
-        val maxTileY = floor(bottomScaledY / drawSize).toInt()
+        val minTileX = floor(leftScaledX / drawSize).toInt().coerceIn(0, tileCount - 1)
+        val maxTileX = floor(rightScaledX / drawSize).toInt().coerceIn(0, tileCount - 1)
+        val minTileY = floor(topScaledY / drawSize).toInt().coerceIn(0, tileCount - 1)
+        val maxTileY = floor(bottomScaledY / drawSize).toInt().coerceIn(0, tileCount - 1)
 
         val tiles = ArrayList<VisibleTile>((maxTileX - minTileX + 1) * (maxTileY - minTileY + 1))
         for (ty in minTileY..maxTileY) {
@@ -212,7 +273,7 @@ object WebMercatorMath {
                 tiles.add(
                     VisibleTile(
                         z = tileZoom,
-                        x = wrapTileX(tx, tileZoom),
+                        x = tx,
                         y = ty,
                         screenLeft = screenLeft,
                         screenTop = screenTop,
@@ -225,7 +286,7 @@ object WebMercatorMath {
     }
 
     /**
-     * Converts a geographic coordinate to screen pixels relative to the viewport center.
+     * Converts a geographic coordinate to screen pixels relative to the clamped viewport center.
      */
     fun latLonToScreenOffset(
         targetLat: Double,
@@ -238,14 +299,17 @@ object WebMercatorMath {
         tileDisplaySizePx: Double = TILE_SIZE.toDouble(),
     ): Pair<Float, Float> {
         val safeTilePx = tileDisplaySizePx.coerceAtLeast(64.0)
-        val clampedZoom = zoomFloat.coerceIn(MIN_ZOOM.toDouble(), MAX_ZOOM.toDouble())
-        val centerPx = latLonToWorldPixel(centerLat, centerLon, clampedZoom, safeTilePx)
-        val targetPx = latLonToWorldPixel(targetLat, targetLon, clampedZoom, safeTilePx)
-        val worldSize = safeTilePx * 2.0.pow(clampedZoom)
-        var dx = targetPx.x - centerPx.x
-        // Shortest horizontal wrap across the antimeridian
-        if (dx > worldSize * 0.5) dx -= worldSize
-        if (dx < -worldSize * 0.5) dx += worldSize
+        val clamped = clampCameraToBounds(
+            centerLat = centerLat,
+            centerLon = centerLon,
+            zoom = zoomFloat,
+            viewportWidthPx = viewportWidthPx.toDouble(),
+            viewportHeightPx = viewportHeightPx.toDouble(),
+            tileDisplaySizePx = safeTilePx,
+        )
+        val centerPx = latLonToWorldPixel(clamped.first, clamped.second, clamped.third, safeTilePx)
+        val targetPx = latLonToWorldPixel(targetLat, targetLon, clamped.third, safeTilePx)
+        val dx = targetPx.x - centerPx.x
         val dy = targetPx.y - centerPx.y
         return Pair(
             (viewportWidthPx * 0.5 + dx).toFloat(),
@@ -255,7 +319,8 @@ object WebMercatorMath {
 
     /**
      * Applies a simultaneous pan + pinch-zoom transform anchored at [focalX]/[focalY] in viewport pixels,
-     * keeping the geographic location under the user's fingers stationary while zooming.
+     * keeping the geographic location under the user's fingers stationary while strictly clamping
+     * the viewport inside the world map's North, South, East, and West borders.
      */
     fun panAndZoomAroundFocalPoint(
         centerLat: Double,
@@ -271,24 +336,51 @@ object WebMercatorMath {
         tileDisplaySizePx: Double = TILE_SIZE.toDouble(),
     ): Triple<Double, Double, Double> {
         val safeTilePx = tileDisplaySizePx.coerceAtLeast(64.0)
+        val start = clampCameraToBounds(
+            centerLat = centerLat,
+            centerLon = centerLon,
+            zoom = currentZoom,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx,
+            tileDisplaySizePx = safeTilePx,
+        )
+        val minZoom = effectiveMinZoom(viewportWidthPx, viewportHeightPx, safeTilePx)
         val zoomDelta = if (zoomScaleFactor > 0.0 && zoomScaleFactor != 1.0) {
             ln(zoomScaleFactor) / ln(2.0)
         } else {
             0.0
         }
-        val nextZoom = (currentZoom + zoomDelta).coerceIn(MIN_ZOOM.toDouble(), MAX_ZOOM.toDouble())
-        val appliedScale = 2.0.pow(nextZoom - currentZoom)
+        val safeCurrentZoom = start.third
+        val nextZoom = (safeCurrentZoom + zoomDelta).coerceIn(minZoom, MAX_ZOOM.toDouble())
+        val appliedScale = 2.0.pow(nextZoom - safeCurrentZoom)
 
-        val oldCenterPx = latLonToWorldPixel(centerLat, centerLon, currentZoom, safeTilePx)
+        val oldCenterPx = latLonToWorldPixel(start.first, start.second, safeCurrentZoom, safeTilePx)
         val dxFromCenter = focalX - (viewportWidthPx * 0.5)
         val dyFromCenter = focalY - (viewportHeightPx * 0.5)
 
         val focalWorldNewX = (oldCenterPx.x + dxFromCenter) * appliedScale
         val focalWorldNewY = (oldCenterPx.y + dyFromCenter) * appliedScale
 
-        val newCenterPxX = focalWorldNewX - (dxFromCenter + panDx)
-        val newCenterPxY = focalWorldNewY - (dyFromCenter + panDy)
-        val newCenter = worldPixelToLatLon(newCenterPxX, newCenterPxY, nextZoom, safeTilePx)
+        val rawCenterPxX = focalWorldNewX - (dxFromCenter + panDx)
+        val rawCenterPxY = focalWorldNewY - (dyFromCenter + panDy)
+
+        // Clamp BEFORE inverse-projecting so dragging past -180°/+180° or poles stops cleanly at
+        // the map border without wrapping across the antimeridian or exposing blank void.
+        val nextWorldSize = safeTilePx * 2.0.pow(nextZoom)
+        val halfW = (viewportWidthPx * 0.5).coerceAtLeast(0.0)
+        val halfH = (viewportHeightPx * 0.5).coerceAtLeast(0.0)
+        val clampedPxX = if ((halfW * 2.0) >= nextWorldSize) {
+            nextWorldSize * 0.5
+        } else {
+            rawCenterPxX.coerceIn(halfW, nextWorldSize - halfW)
+        }
+        val clampedPxY = if ((halfH * 2.0) >= nextWorldSize) {
+            nextWorldSize * 0.5
+        } else {
+            rawCenterPxY.coerceIn(halfH, nextWorldSize - halfH)
+        }
+
+        val newCenter = worldPixelToLatLon(clampedPxX, clampedPxY, nextZoom, safeTilePx)
         return Triple(newCenter.latitude, newCenter.longitude, nextZoom)
     }
 }

@@ -1,5 +1,12 @@
 package com.vortessence.weather.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
@@ -22,12 +29,17 @@ import com.vortessence.weather.ui.theme.WeatherTheme
 import com.vortessence.weather.ui.weather.WeatherHomeScreen
 import com.vortessence.weather.ui.weather.WeatherViewModel
 
+private const val NAV_ENTER_MS = 220
+private const val NAV_EXIT_MS = 180
+private const val NAV_REDUCED_MS = 100
+
 @Composable
 fun WeatherApp(container: AppContainer) {
     val viewModel: WeatherViewModel = viewModel(factory = WeatherViewModel.factory(container))
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val reducedMotion = uiState.settings.reducedMotion
 
-    WeatherTheme(reducedMotion = uiState.settings.reducedMotion) {
+    WeatherTheme(reducedMotion = reducedMotion) {
         val backStack = rememberNavBackStack(WeatherHomeRoute)
 
         NavDisplay(
@@ -35,6 +47,48 @@ fun WeatherApp(container: AppContainer) {
             onBack = {
                 if (backStack.size > 1) {
                     backStack.removeLastOrNull()
+                }
+            },
+            transitionSpec = {
+                if (reducedMotion) {
+                    fadeIn(tween(NAV_REDUCED_MS)) togetherWith fadeOut(tween(NAV_REDUCED_MS))
+                } else {
+                    (slideInHorizontally(
+                        initialOffsetX = { it / 4 },
+                        animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
+                    ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing))) togetherWith
+                        (slideOutHorizontally(
+                            targetOffsetX = { -it / 10 },
+                            animationSpec = tween(NAV_EXIT_MS, easing = FastOutSlowInEasing),
+                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)))
+                }
+            },
+            popTransitionSpec = {
+                if (reducedMotion) {
+                    fadeIn(tween(NAV_REDUCED_MS)) togetherWith fadeOut(tween(NAV_REDUCED_MS))
+                } else {
+                    (slideInHorizontally(
+                        initialOffsetX = { -it / 10 },
+                        animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
+                    ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing))) togetherWith
+                        (slideOutHorizontally(
+                            targetOffsetX = { it / 3 },
+                            animationSpec = tween(NAV_EXIT_MS, easing = FastOutSlowInEasing),
+                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)))
+                }
+            },
+            predictivePopTransitionSpec = {
+                if (reducedMotion) {
+                    fadeIn(tween(NAV_REDUCED_MS)) togetherWith fadeOut(tween(NAV_REDUCED_MS))
+                } else {
+                    (slideInHorizontally(
+                        initialOffsetX = { -it / 10 },
+                        animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
+                    ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing))) togetherWith
+                        (slideOutHorizontally(
+                            targetOffsetX = { it / 3 },
+                            animationSpec = tween(NAV_EXIT_MS, easing = FastOutSlowInEasing),
+                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)))
                 }
             },
             entryProvider = entryProvider {
@@ -45,6 +99,7 @@ fun WeatherApp(container: AppContainer) {
                         radarClient = container.radarClient,
                         tileCache = container.tileCache,
                         onLoadPlace = { place, force -> viewModel.loadWeather(place, forceRefresh = force) },
+                        onRefreshPlace = viewModel::refreshPlace,
                         onSavePlace = viewModel::savePlace,
                         onSetFixedHome = viewModel::setFixedPrimaryPlace,
                         onClearPreview = viewModel::clearTemporaryPreview,

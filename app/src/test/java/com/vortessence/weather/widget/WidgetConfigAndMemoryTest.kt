@@ -99,11 +99,28 @@ class WidgetConfigAndMemoryTest {
     }
 
     @Test
-    fun sizePercent_clampsToSupportedRange() {
+    fun sizePercent_clampsToSupportedRangeAndMapsSlotFillMonotonically() {
         assertEquals(WidgetPrefsKeys.DEFAULT_SIZE_PERCENT, WidgetPrefsKeys.clampSizePercent(null))
-        assertEquals(WidgetPrefsKeys.MIN_SIZE_PERCENT, WidgetPrefsKeys.clampSizePercent(50))
+        assertEquals(WidgetPrefsKeys.MIN_SIZE_PERCENT, WidgetPrefsKeys.clampSizePercent(20))
         assertEquals(WidgetPrefsKeys.MAX_SIZE_PERCENT, WidgetPrefsKeys.clampSizePercent(160))
+        assertEquals(50, WidgetPrefsKeys.clampSizePercent(50))
+        assertEquals(125, WidgetPrefsKeys.clampSizePercent(125))
         assertEquals(95, WidgetPrefsKeys.clampSizePercent(95))
+
+        val fill50 = WidgetBitmapRenderer.computeSlotFillFraction(50)
+        val fill75 = WidgetBitmapRenderer.computeSlotFillFraction(75)
+        val fill100 = WidgetBitmapRenderer.computeSlotFillFraction(100)
+        val fill125 = WidgetBitmapRenderer.computeSlotFillFraction(125)
+        assertEquals(0.50f, fill50, 0.001f)
+        assertEquals(0.88f, fill100, 0.001f)
+        assertEquals(1.00f, fill125, 0.001f)
+        assertTrue(fill50 < fill75 && fill75 < fill100 && fill100 < fill125)
+
+        for (shape in WidgetShapeStyle.entries) {
+            val safe = WidgetBitmapRenderer.shapeSafeContentBoxFractions(shape)
+            assertTrue("Safe width fraction inside shape for $shape", safe.first in 0.55f..0.85f)
+            assertTrue("Safe height fraction inside shape for $shape", safe.second in 0.55f..0.85f)
+        }
     }
 
     @Test
@@ -115,28 +132,31 @@ class WidgetConfigAndMemoryTest {
             140f to 210f, // 2x3 portrait
             280f to 140f, // 4x2 wide
         )
-        val scales = listOf(75, 100, 115)
+        val scales = listOf(50, 75, 100, 125)
 
         for (dim in sizes) {
             val w = dim.first
             val h = dim.second
             for (scale in scales) {
-                val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(w, h, scale)
-                assertEquals(w * 0.5f, geom.centerX, 0.01f)
-                assertEquals(h * 0.5f, geom.centerY, 0.01f)
+                val fillFrac = WidgetBitmapRenderer.computeSlotFillFraction(scale)
+                val innerW = w * fillFrac
+                val innerH = h * fillFrac
+                val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(innerW, innerH, scale)
+                assertEquals(innerW * 0.5f, geom.centerX, 0.01f)
+                assertEquals(innerH * 0.5f, geom.centerY, 0.01f)
                 assertTrue("Length exceeds thickness for ${w}x$h @ $scale%", geom.length > geom.thickness)
                 assertTrue("Angle tilts bottom-left to top-right", geom.rotationDegrees < 0f && geom.rotationDegrees > -90f)
 
-                // Edge-anchored cap alignment: TopEnd box centered at (w - marginX - R, marginY + R)
-                assertEquals(w - geom.marginX - geom.cornerRadius, geom.topRightLobeCenterX, 0.01f)
+                // Edge-anchored cap alignment: TopEnd box centered at (innerW - marginX - R, marginY + R)
+                assertEquals(innerW - geom.marginX - geom.cornerRadius, geom.topRightLobeCenterX, 0.01f)
                 assertEquals(geom.marginY + geom.cornerRadius, geom.topRightLobeCenterY, 0.01f)
 
-                // Edge-anchored cap alignment: BottomStart box centered at (marginX + R, h - marginY - R)
+                // Edge-anchored cap alignment: BottomStart box centered at (marginX + R, innerH - marginY - R)
                 assertEquals(geom.marginX + geom.cornerRadius, geom.bottomLeftLobeCenterX, 0.01f)
-                assertEquals(h - geom.marginY - geom.cornerRadius, geom.bottomLeftLobeCenterY, 0.01f)
+                assertEquals(innerH - geom.marginY - geom.cornerRadius, geom.bottomLeftLobeCenterY, 0.01f)
 
-                // Non-overlap separation guarantee between icon and temperature across all aspect ratios
-                val iconSize = minOf(geom.thickness * 0.74f, geom.centerDistance * 0.70f)
+                // Non-overlap separation guarantee between icon and temperature across all aspect ratios & sizes
+                val iconSize = minOf(geom.thickness * 0.72f, geom.centerDistance * 0.68f)
                 val tempSp = minOf(geom.thickness * 0.44f, geom.centerDistance * 0.40f)
                 assertTrue(
                     "Non-overlapping clearance for ${w}x$h @ $scale%",
@@ -145,13 +165,23 @@ class WidgetConfigAndMemoryTest {
             }
         }
 
-        // Higher sizePercent produces a plumper pill filling more of the slot
-        val compact = WidgetBitmapRenderer.computeDiagonalPillGeometry(140f, 140f, 75)
-        val full = WidgetBitmapRenderer.computeDiagonalPillGeometry(140f, 140f, 100)
-        val extraFull = WidgetBitmapRenderer.computeDiagonalPillGeometry(140f, 140f, 115)
-        assertTrue(full.thickness > compact.thickness)
-        assertTrue(extraFull.thickness > full.thickness)
-        assertTrue(compact.marginX > full.marginX)
-        assertTrue(full.marginX > extraFull.marginX)
+        // Higher sizePercent produces a monotonically larger, symmetrically centered pill
+        val small = WidgetBitmapRenderer.computeDiagonalPillGeometry(
+            140f * WidgetBitmapRenderer.computeSlotFillFraction(50),
+            140f * WidgetBitmapRenderer.computeSlotFillFraction(50),
+            50,
+        )
+        val normal = WidgetBitmapRenderer.computeDiagonalPillGeometry(
+            140f * WidgetBitmapRenderer.computeSlotFillFraction(100),
+            140f * WidgetBitmapRenderer.computeSlotFillFraction(100),
+            100,
+        )
+        val maxFill = WidgetBitmapRenderer.computeDiagonalPillGeometry(
+            140f * WidgetBitmapRenderer.computeSlotFillFraction(125),
+            140f * WidgetBitmapRenderer.computeSlotFillFraction(125),
+            125,
+        )
+        assertTrue(normal.thickness > small.thickness)
+        assertTrue(maxFill.thickness > normal.thickness)
     }
 }
