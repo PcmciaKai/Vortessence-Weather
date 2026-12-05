@@ -23,10 +23,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -34,12 +32,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
@@ -65,19 +65,21 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.vortessence.weather.R
 import com.vortessence.weather.WeatherApplication
-import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.TemperatureUnit
+import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.WeatherCondition
 import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.work.WeatherSyncWorker
 import com.vortessence.weather.ui.theme.WeatherTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Configuration and reconfiguration screen for [WeatherGlanceWidget] and [WeatherPillGlanceWidget].
- * Allows choosing the Material 3 Expressive shape (for the shape widget), background style
- * (Tinted / Solid / Weather Sky / Light / Dark / Transparent), and bound location with a live preview.
+ * Supports Calendula-matched Material You surface styles (`Tinted`, `Solid`, `Accent`, `Weather Sky`,
+ * `Transparent`), independent Light/Dark/System theme pinning, a slot-fill Size slider (`75%..115%`),
+ * expressive shape selection, and location binding with a live accurate preview.
  */
 class WidgetConfigActivity : ComponentActivity() {
 
@@ -92,7 +94,6 @@ class WidgetConfigActivity : ComponentActivity() {
             AppWidgetManager.INVALID_APPWIDGET_ID,
         ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
 
-        // Default canceled result if user backs out before applying
         setResult(
             RESULT_CANCELED,
             Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId),
@@ -149,6 +150,8 @@ private fun WidgetConfigScreen(
 
     var selectedShape by remember { mutableStateOf(WidgetShapeStyle.COOKIE_9) }
     var selectedTheme by remember { mutableStateOf(WidgetBackgroundTheme.DYNAMIC) }
+    var selectedThemeMode by remember { mutableStateOf(WidgetThemeMode.SYSTEM) }
+    var selectedSizePercent by remember { mutableIntStateOf(WidgetPrefsKeys.DEFAULT_SIZE_PERCENT) }
     var selectedPlaceId by remember { mutableStateOf("") }
     var savedPlaces by remember { mutableStateOf<List<WeatherPlace>>(emptyList()) }
     var tempUnit by remember { mutableStateOf(TemperatureUnit.CELSIUS) }
@@ -168,29 +171,49 @@ private fun WidgetConfigScreen(
                 val existing = WidgetPrefsKeys.readState(prefs)
                 selectedShape = existing.shape
                 selectedTheme = existing.theme
+                selectedThemeMode = existing.themeMode
+                selectedSizePercent = existing.sizePercent
                 selectedPlaceId = existing.configuredPlaceId
             }
         }
     }
 
-    val previewPalette = remember(selectedTheme, systemDark) {
+    val effectiveDark = when (selectedThemeMode) {
+        WidgetThemeMode.SYSTEM -> systemDark
+        WidgetThemeMode.LIGHT -> false
+        WidgetThemeMode.DARK -> true
+    }
+
+    val previewPalette = remember(selectedTheme, selectedThemeMode, systemDark) {
         WidgetBitmapRenderer.resolvePalette(
             context = context,
             theme = selectedTheme,
+            themeMode = selectedThemeMode,
             condition = WeatherCondition.PARTLY_CLOUDY,
-            isDay = !systemDark,
+            isDay = !effectiveDark,
             systemDark = systemDark,
         )
     }
-    val previewShapeBitmap = remember(selectedShape, previewPalette, isPillWidget) {
-        if (isPillWidget || previewPalette.isTransparent) {
-            null
-        } else {
-            WidgetBitmapRenderer.renderShapeBackgroundBitmap(context, selectedShape, previewPalette)
+    val previewBackdropBitmap = remember(selectedShape, previewPalette, selectedSizePercent, isPillWidget) {
+        when {
+            previewPalette.isTransparent -> null
+            isPillWidget -> WidgetBitmapRenderer.renderDiagonalPillPreviewBitmap(
+                context = context,
+                palette = previewPalette,
+                widthDp = 152f,
+                heightDp = 152f,
+                sizePercent = selectedSizePercent,
+            )
+            else -> WidgetBitmapRenderer.renderShapeBackgroundBitmap(
+                context = context,
+                shape = selectedShape,
+                palette = previewPalette,
+                sizePercent = selectedSizePercent,
+            )
         }
     }
-    val previewGlyphBitmap = remember(systemDark) {
-        WidgetBitmapRenderer.renderWeatherGlyphBitmap(context, WeatherCondition.PARTLY_CLOUDY, !systemDark)
+    val previewGlyphBitmap = remember(effectiveDark) {
+        WidgetBitmapRenderer.renderWeatherGlyphBitmap(context, WeatherCondition.PARTLY_CLOUDY, !effectiveDark)
     }
     val previewPlaceName = remember(selectedPlaceId, savedPlaces) {
         if (selectedPlaceId.isBlank()) {
@@ -231,6 +254,8 @@ private fun WidgetConfigScreen(
                                     glanceId = glanceId,
                                     overrideShape = if (isPillWidget) null else selectedShape,
                                     overrideTheme = selectedTheme,
+                                    overrideThemeMode = selectedThemeMode,
+                                    overrideSizePercent = selectedSizePercent,
                                     overridePlaceId = selectedPlaceId,
                                     isPillWidget = isPillWidget,
                                 )
@@ -272,7 +297,7 @@ private fun WidgetConfigScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Live Material 3 Expressive Widget Preview (Pill or Shape)
+            // Live Material 3 Expressive Widget Preview (Diagonal Pill or Shape)
             item(key = "live_preview") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -289,60 +314,76 @@ private fun WidgetConfigScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (isPillWidget) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (previewPalette.isTransparent) {
-                                    Color.Transparent
-                                } else {
-                                    Color(previewPalette.containerColor)
-                                },
-                                modifier = Modifier
-                                    .width(204.dp)
-                                    .height(72.dp),
+                            val pillPreviewSize = 152.dp
+                            val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(
+                                width = pillPreviewSize.value,
+                                height = pillPreviewSize.value,
+                                sizePercent = selectedSizePercent,
+                            )
+                            val lobeDiameter = geom.thickness.dp
+                            val lobeRadius = geom.cornerRadius.dp
+                            val iconSize = (lobeDiameter * 0.58f).coerceIn(36.dp, 88.dp)
+                            val iconStart = ((geom.bottomLeftLobeCenterX.dp - (lobeRadius * 0.06f)) - (iconSize / 2))
+                                .coerceIn(4.dp, (pillPreviewSize - iconSize - 4.dp).coerceAtLeast(4.dp))
+                            val iconTop = ((geom.bottomLeftLobeCenterY.dp + (lobeRadius * 0.08f)) - (iconSize / 2))
+                                .coerceIn(4.dp, (pillPreviewSize - iconSize - 4.dp).coerceAtLeast(4.dp))
+                            val tempBoxW = (lobeDiameter * 1.08f).coerceAtMost(pillPreviewSize - 8.dp)
+                            val tempBoxH = (lobeDiameter * 0.84f).coerceAtMost(pillPreviewSize - 8.dp)
+                            val tempStart = ((geom.topRightLobeCenterX.dp + (lobeRadius * 0.04f)) - (tempBoxW / 2))
+                                .coerceIn(4.dp, (pillPreviewSize - tempBoxW - 4.dp).coerceAtLeast(4.dp))
+                            val tempTop = ((geom.topRightLobeCenterY.dp - (lobeRadius * 0.08f)) - (tempBoxH / 2))
+                                .coerceIn(4.dp, (pillPreviewSize - tempBoxH - 4.dp).coerceAtLeast(4.dp))
+                            val tempFontSp = (geom.thickness * (if (previewTempText.length >= 5) 0.255f else 0.305f))
+                                .coerceIn(20f, 38f)
+
+                            Box(
+                                modifier = Modifier.size(pillPreviewSize),
+                                contentAlignment = Alignment.TopStart,
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 18.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
+                                if (previewBackdropBitmap != null) {
                                     Image(
-                                        bitmap = previewGlyphBitmap.asImageBitmap(),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(34.dp),
+                                        bitmap = previewBackdropBitmap.asImageBitmap(),
+                                        contentDescription = "Diagonal weather pill preview",
+                                        contentScale = ContentScale.FillBounds,
+                                        modifier = Modifier.fillMaxSize(),
                                     )
-                                    Column {
-                                        Text(
-                                            text = previewTempText,
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(previewPalette.primaryTextColor),
-                                            maxLines = 1,
-                                        )
-                                        Text(
-                                            text = previewPlaceName,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color(previewPalette.secondaryTextColor),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = tempStart, top = tempTop)
+                                        .size(width = tempBoxW, height = tempBoxH),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = previewTempText,
+                                        fontSize = tempFontSp.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(previewPalette.primaryTextColor),
+                                        maxLines = 1,
+                                    )
+                                }
+                                Image(
+                                    bitmap = previewGlyphBitmap.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(start = iconStart, top = iconTop)
+                                        .size(iconSize),
+                                )
                             }
                             Text(
-                                text = "2×1 Pill • Freely resizable • Updates hourly",
+                                text = "Diagonal Pill • Freely resizable across any 2×2+ grid",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
+                            val contentScale = (selectedSizePercent / 100f).coerceIn(0.85f, 1.15f)
                             Box(
-                                modifier = Modifier.size(132.dp),
+                                modifier = Modifier.size(136.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (previewShapeBitmap != null) {
+                                if (previewBackdropBitmap != null) {
                                     Image(
-                                        bitmap = previewShapeBitmap.asImageBitmap(),
+                                        bitmap = previewBackdropBitmap.asImageBitmap(),
                                         contentDescription = selectedShape.displayName,
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize(),
@@ -355,17 +396,17 @@ private fun WidgetConfigScreen(
                                     Image(
                                         bitmap = previewGlyphBitmap.asImageBitmap(),
                                         contentDescription = null,
-                                        modifier = Modifier.size(34.dp),
+                                        modifier = Modifier.size((34f * contentScale).dp),
                                     )
                                     Text(
                                         text = previewTempText,
-                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontSize = (24f * contentScale).sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(previewPalette.primaryTextColor),
                                     )
                                     Text(
                                         text = previewPlaceName,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = (11f * contentScale).sp,
                                         color = Color(previewPalette.secondaryTextColor),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -374,7 +415,7 @@ private fun WidgetConfigScreen(
                                 }
                             }
                             Text(
-                                text = "Resizable from 1×1 up to 4×2 • Updates hourly",
+                                text = "Resizable 1×1, 2×1 pill, 2×2 shape, up to 4×2 • Updates hourly",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -419,7 +460,70 @@ private fun WidgetConfigScreen(
                 }
             }
 
-            // Background Theme Picker
+            // Widget Size / Slot Fill Slider
+            item(key = "size_slider") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Size & Margin Fill",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "$selectedSizePercent%",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Slider(
+                            value = selectedSizePercent.toFloat(),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 5f).roundToInt() * 5)
+                                selectedSizePercent = WidgetPrefsKeys.clampSizePercent(snapped)
+                            },
+                            valueRange = WidgetPrefsKeys.MIN_SIZE_PERCENT.toFloat()..WidgetPrefsKeys.MAX_SIZE_PERCENT.toFloat(),
+                            steps = 7,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Compact",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Default",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Edge-to-edge",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Background Surface Role Picker (exact Calendula / Material You roles)
             item(key = "theme_picker") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -446,6 +550,25 @@ private fun WidgetConfigScreen(
                                     selected = selectedTheme == theme,
                                     onClick = { selectedTheme = theme },
                                     label = { Text(theme.displayName) },
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Theme",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            WidgetThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = selectedThemeMode == mode,
+                                    onClick = { selectedThemeMode = mode },
+                                    label = { Text(mode.displayName) },
                                 )
                             }
                         }

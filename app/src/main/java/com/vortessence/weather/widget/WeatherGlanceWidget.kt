@@ -5,11 +5,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.widget.RemoteViews
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
+import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
@@ -23,10 +24,10 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
-import androidx.glance.color.ColorProvider as DayNightColorProvider
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -90,10 +91,12 @@ class RefreshWeatherWidgetAction : ActionCallback {
 }
 
 /**
- * Resizable 1x1+ Material 3 Expressive weather widget.
- * - Uses [SizeMode.Responsive] for crisp layouts across 1x1, 2x1, 2x2, and 4x2 spans.
- * - Shares exactly two small procedural bitmaps (shape backdrop + weather glyph) across all
- *   responsive size buckets so RemoteViews deduplicates them well within Android 17's memory cap.
+ * Resizable 1×1+ Material 3 Expressive weather widget.
+ * - Uses [WeatherGlanceTheme] with live Glance Material You roles (`GlanceTheme.colors`) so colors
+ *   match Calendula and other Material You widgets bit-for-bit across wallpaper and day/night changes.
+ * - Renders expressive polygons at 1×1 and 2×2, full horizontal capsules (`cornerRadius(100.dp)`)
+ *   at 2×1 / 3×1 / 4×1, and a rich rounded forecast card at 4×2.
+ * - Honors the user-configurable `sizePercent` slider (`75%..115%`) for slot fill and content scale.
  */
 class WeatherGlanceWidget : GlanceAppWidget() {
 
@@ -102,131 +105,156 @@ class WeatherGlanceWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Responsive(RESPONSIVE_BUCKETS)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        // Shared across all SizeMode.Responsive buckets during this composition pass,
-        // and refreshed automatically when DataStore preferences mutate during an active session.
-        var cachedRenderKey: String? = null
-        var cachedShapeBitmap: Bitmap? = null
+        var cachedShapeKey: String? = null
+        var cachedShapeMask: Bitmap? = null
+        var cachedGlyphKey: String? = null
         var cachedGlyphBitmap: Bitmap? = null
 
         provideContent {
             val prefs = currentState<Preferences>()
             val state = WidgetPrefsKeys.readState(prefs)
-            val systemDark = WidgetBitmapRenderer.isSystemDarkMode(context)
-            val dayPalette = WidgetBitmapRenderer.resolvePalette(
-                context = context,
-                theme = state.theme,
-                condition = state.condition,
-                isDay = state.isDay,
-                systemDark = false,
-            )
-            val nightPalette = WidgetBitmapRenderer.resolvePalette(
-                context = context,
-                theme = state.theme,
-                condition = state.condition,
-                isDay = state.isDay,
-                systemDark = true,
-            )
-            val palette = if (systemDark) nightPalette else dayPalette
 
-            val renderKey = "${state.shape.name}|${state.theme.name}|${state.condition.name}|${state.isDay}|$systemDark"
-            if ((renderKey != cachedRenderKey) || (cachedGlyphBitmap == null) || ((!palette.isTransparent) && (cachedShapeBitmap == null))) {
-                cachedShapeBitmap = if (palette.isTransparent) {
-                    null
-                } else {
-                    WidgetBitmapRenderer.renderShapeBackgroundBitmap(
-                        context = context,
-                        shape = state.shape,
-                        palette = palette,
-                    )
-                }
+            val shapeKey = "${state.shape.name}|${state.sizePercent}"
+            if ((shapeKey != cachedShapeKey) || (cachedShapeMask == null)) {
+                cachedShapeMask = WidgetBitmapRenderer.renderShapeMaskBitmap(
+                    context = context,
+                    shape = state.shape,
+                    sizePercent = state.sizePercent,
+                )
+                cachedShapeKey = shapeKey
+            }
+
+            val glyphKey = "${state.condition.name}|${state.isDay}"
+            if ((glyphKey != cachedGlyphKey) || (cachedGlyphBitmap == null)) {
                 cachedGlyphBitmap = WidgetBitmapRenderer.renderWeatherGlyphBitmap(
                     context = context,
                     condition = state.condition,
                     isDay = state.isDay,
                 )
-                cachedRenderKey = renderKey
+                cachedGlyphKey = glyphKey
             }
 
-            val shapeBitmap = cachedShapeBitmap
+            val shapeMask = cachedShapeMask
             val glyphBitmap = cachedGlyphBitmap
-            val primaryColor = DayNightColorProvider(
-                day = Color(dayPalette.primaryTextColor),
-                night = Color(nightPalette.primaryTextColor),
-            )
-            val secondaryColor = DayNightColorProvider(
-                day = Color(dayPalette.secondaryTextColor),
-                night = Color(nightPalette.secondaryTextColor),
-            )
-            val containerBgColor = DayNightColorProvider(
-                day = Color(dayPalette.containerColor),
-                night = Color(nightPalette.containerColor),
-            )
-            val size = LocalSize.current
 
-            val isWide = size.width >= 130.dp
-            val isExtraWide = size.width >= 230.dp
-            val isTall = size.height >= 120.dp
+            WeatherGlanceTheme(mode = state.themeMode) {
+                val colors = resolveWidgetGlanceColors(
+                    theme = state.theme,
+                    condition = state.condition,
+                    isDay = state.isDay,
+                )
+                val size = LocalSize.current
+                val isWide = size.width >= 115.dp
+                val isMediumWide = size.width >= 185.dp
+                val isExtraWide = size.width >= 245.dp
+                val isTall = size.height >= 115.dp
+                val isSingleRowPill = isWide && (!isTall)
+                val useCardSurface = isExtraWide && isTall
+                val useShapeBackdrop = (!isSingleRowPill) && (!useCardSurface)
 
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxSize()
-                    .clickable(actionStartActivity<MainActivity>()),
-                contentAlignment = Alignment.Center,
-            ) {
-                // For compact/square widgets render the borderless Material 3 Expressive polygon bitmap;
-                // for wide rectangular banners use a clean expressive rounded container so the shape never distorts.
-                if ((shapeBitmap != null) && ((!isWide) || isTall) && (!isExtraWide)) {
-                    Image(
-                        provider = ImageProvider(shapeBitmap),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = GlanceModifier.fillMaxSize(),
-                    )
-                }
-
-                val containerModifier = if ((isWide && (!isTall)) || isExtraWide) {
-                    val base = GlanceModifier
-                        .fillMaxSize()
-                        .cornerRadius(28.dp)
-                    if (palette.isTransparent) {
-                        base.background(Color.Transparent)
-                    } else {
-                        base.background(containerBgColor)
-                    }
+                val contentScale = (state.sizePercent / 100f).coerceIn(0.85f, 1.15f)
+                val outerInsetDp: Dp = if (state.sizePercent <= 100) {
+                    (((100 - state.sizePercent) * 0.30f) + 2f).dp
                 } else {
-                    GlanceModifier.fillMaxSize()
+                    (2f - ((state.sizePercent - 100) * 0.133f)).coerceAtLeast(0f).dp
                 }
 
                 Box(
-                    modifier = containerModifier,
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .clickable(actionStartActivity<MainActivity>()),
                     contentAlignment = Alignment.Center,
                 ) {
-                    when {
-                        isExtraWide && isTall -> Large4x2Layout(
-                            state = state,
-                            glyphBitmap = glyphBitmap,
-                            primaryColor = primaryColor,
-                            secondaryColor = secondaryColor,
+                    if (useShapeBackdrop && (!colors.isTransparent) && (shapeMask != null)) {
+                        val minDim = minOf(size.width.value, size.height.value).coerceAtLeast(1f)
+                        val maxDim = maxOf(size.width.value, size.height.value)
+                        val shapeScaleMode = if ((state.sizePercent > 102) && ((maxDim / minDim) <= 1.32f)) {
+                            ContentScale.FillBounds
+                        } else {
+                            ContentScale.Fit
+                        }
+                        Image(
+                            provider = ImageProvider(shapeMask),
+                            contentDescription = null,
+                            contentScale = shapeScaleMode,
+                            colorFilter = ColorFilter.tint(colors.container),
+                            modifier = GlanceModifier.fillMaxSize(),
                         )
-                        isWide && isTall -> Square2x2Layout(
-                            state = state,
-                            glyphBitmap = glyphBitmap,
-                            primaryColor = primaryColor,
-                            secondaryColor = secondaryColor,
-                        )
-                        isWide -> Wide2x1Layout(
-                            state = state,
-                            glyphBitmap = glyphBitmap,
-                            primaryColor = primaryColor,
-                            secondaryColor = secondaryColor,
-                        )
-                        else -> Compact1x1Layout(
-                            state = state,
-                            glyphBitmap = glyphBitmap,
-                            primaryColor = primaryColor,
-                            secondaryColor = secondaryColor,
-                            showPlaceName = size.height >= 84.dp,
-                        )
+                    }
+
+                    // Outer padding box shrinks the pill/card background cleanly inside the launcher slot
+                    // (in Glance, padding on the same Box as background pads children rather than the fill).
+                    val outerSurfacePadding = if (isSingleRowPill || useCardSurface) outerInsetDp else 0.dp
+                    val surfaceModifier = when {
+                        isSingleRowPill -> GlanceModifier
+                            .fillMaxSize()
+                            .appWidgetBackground()
+                            .cornerRadius(100.dp)
+                            .background(colors.container)
+                        useCardSurface -> GlanceModifier
+                            .fillMaxSize()
+                            .appWidgetBackground()
+                            .systemWidgetCornerRadius()
+                            .background(colors.container)
+                        else -> GlanceModifier.fillMaxSize()
+                    }
+
+                    Box(
+                        modifier = GlanceModifier
+                            .fillMaxSize()
+                            .padding(outerSurfacePadding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = surfaceModifier,
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                useCardSurface -> Large4x2Layout(
+                                    state = state,
+                                    glyphBitmap = glyphBitmap,
+                                    primaryColor = colors.primaryText,
+                                    secondaryColor = colors.secondaryText,
+                                    contentScale = contentScale,
+                                )
+                                isWide && isTall -> Square2x2Layout(
+                                    state = state,
+                                    glyphBitmap = glyphBitmap,
+                                    primaryColor = colors.primaryText,
+                                    secondaryColor = colors.secondaryText,
+                                    contentScale = contentScale,
+                                )
+                                isSingleRowPill && isExtraWide -> Wide4x1PillLayout(
+                                    state = state,
+                                    glyphBitmap = glyphBitmap,
+                                    primaryColor = colors.primaryText,
+                                    secondaryColor = colors.secondaryText,
+                                    contentScale = contentScale,
+                                )
+                                isSingleRowPill && isMediumWide -> Wide3x1PillLayout(
+                                    state = state,
+                                    glyphBitmap = glyphBitmap,
+                                    primaryColor = colors.primaryText,
+                                    secondaryColor = colors.secondaryText,
+                                    contentScale = contentScale,
+                                )
+                                isSingleRowPill -> Compact2x1PillLayout(
+                                    state = state,
+                                    glyphBitmap = glyphBitmap,
+                                    primaryColor = colors.primaryText,
+                                    secondaryColor = colors.secondaryText,
+                                    contentScale = contentScale,
+                                )
+                                else -> Compact1x1Layout(
+                                    state = state,
+                                    glyphBitmap = glyphBitmap,
+                                    primaryColor = colors.primaryText,
+                                    secondaryColor = colors.secondaryText,
+                                    showPlaceName = size.height >= 84.dp,
+                                    contentScale = contentScale,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -247,13 +275,17 @@ class WeatherGlanceWidget : GlanceAppWidget() {
 
     companion object {
         private val SIZE_1X1 = DpSize(58.dp, 58.dp)
-        private val SIZE_2X1 = DpSize(140.dp, 64.dp)
+        private val SIZE_2X1 = DpSize(124.dp, 58.dp)
+        private val SIZE_3X1 = DpSize(192.dp, 58.dp)
+        private val SIZE_4X1 = DpSize(256.dp, 58.dp)
         private val SIZE_2X2 = DpSize(140.dp, 140.dp)
-        private val SIZE_4X2 = DpSize(250.dp, 140.dp)
+        private val SIZE_4X2 = DpSize(256.dp, 140.dp)
 
         private val RESPONSIVE_BUCKETS = setOf(
             SIZE_1X1,
             SIZE_2X1,
+            SIZE_3X1,
+            SIZE_4X1,
             SIZE_2X2,
             SIZE_4X2,
         )
@@ -267,6 +299,7 @@ private fun Compact1x1Layout(
     primaryColor: ColorProvider,
     secondaryColor: ColorProvider,
     showPlaceName: Boolean,
+    contentScale: Float,
 ) {
     Column(
         modifier = GlanceModifier
@@ -279,14 +312,14 @@ private fun Compact1x1Layout(
             Image(
                 provider = ImageProvider(glyphBitmap),
                 contentDescription = state.conditionLabel.ifBlank { state.condition.label },
-                modifier = GlanceModifier.size(20.dp),
+                modifier = GlanceModifier.size((20f * contentScale).dp),
             )
         }
         Text(
             text = state.tempText,
             style = TextStyle(
                 color = primaryColor,
-                fontSize = 15.sp,
+                fontSize = (15f * contentScale).sp,
                 fontWeight = FontWeight.Bold,
             ),
             maxLines = 1,
@@ -296,7 +329,7 @@ private fun Compact1x1Layout(
                 text = state.placeName,
                 style = TextStyle(
                     color = secondaryColor,
-                    fontSize = 9.sp,
+                    fontSize = (9f * contentScale).sp,
                 ),
                 maxLines = 1,
             )
@@ -304,24 +337,82 @@ private fun Compact1x1Layout(
     }
 }
 
+/**
+ * Clean 2×1 full-capsule pill: stacks temperature and location/condition beside the weather glyph
+ * so location text never gets squeezed or clipped on compact 2-column cells.
+ */
 @Composable
-private fun Wide2x1Layout(
+private fun Compact2x1PillLayout(
     state: WidgetDisplayState,
     glyphBitmap: Bitmap?,
     primaryColor: ColorProvider,
     secondaryColor: ColorProvider,
+    contentScale: Float,
 ) {
     Row(
         modifier = GlanceModifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (glyphBitmap != null) {
             Image(
                 provider = ImageProvider(glyphBitmap),
                 contentDescription = state.conditionLabel.ifBlank { state.condition.label },
-                modifier = GlanceModifier.size(34.dp),
+                modifier = GlanceModifier.size((28f * contentScale).coerceIn(22f, 34f).dp),
+            )
+            Spacer(modifier = GlanceModifier.width(8.dp))
+        }
+        Column(
+            modifier = GlanceModifier.defaultWeight(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = state.tempText,
+                style = TextStyle(
+                    color = primaryColor,
+                    fontSize = (18.5f * contentScale).coerceIn(15.5f, 21f).sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
+            )
+            val subtitle = state.placeName.ifBlank { state.conditionLabel }
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = TextStyle(
+                        color = secondaryColor,
+                        fontSize = (10.5f * contentScale).coerceIn(9.5f, 12f).sp,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 3×1 full-capsule pill: icon + temperature alongside cleanly stacked location and condition.
+ */
+@Composable
+private fun Wide3x1PillLayout(
+    state: WidgetDisplayState,
+    glyphBitmap: Bitmap?,
+    primaryColor: ColorProvider,
+    secondaryColor: ColorProvider,
+    contentScale: Float,
+) {
+    Row(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (glyphBitmap != null) {
+            Image(
+                provider = ImageProvider(glyphBitmap),
+                contentDescription = state.conditionLabel.ifBlank { state.condition.label },
+                modifier = GlanceModifier.size((30f * contentScale).coerceIn(24f, 36f).dp),
             )
             Spacer(modifier = GlanceModifier.width(8.dp))
         }
@@ -329,18 +420,84 @@ private fun Wide2x1Layout(
             text = state.tempText,
             style = TextStyle(
                 color = primaryColor,
-                fontSize = 28.sp,
+                fontSize = (22f * contentScale).coerceIn(18f, 26f).sp,
                 fontWeight = FontWeight.Bold,
             ),
             maxLines = 1,
         )
         Spacer(modifier = GlanceModifier.width(10.dp))
-        Column(modifier = GlanceModifier.defaultWeight()) {
+        Column(
+            modifier = GlanceModifier.defaultWeight(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = state.placeName,
                 style = TextStyle(
                     color = primaryColor,
-                    fontSize = 13.sp,
+                    fontSize = (12f * contentScale).coerceIn(10.5f, 14f).sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+            val detail = state.conditionLabel.ifBlank { state.hiLoText }
+            if (detail.isNotBlank()) {
+                Text(
+                    text = detail,
+                    style = TextStyle(
+                        color = secondaryColor,
+                        fontSize = (10.5f * contentScale).coerceIn(9.5f, 12.5f).sp,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 4×1 full-capsule pill: icon + bold temperature + location + condition & High/Low.
+ */
+@Composable
+private fun Wide4x1PillLayout(
+    state: WidgetDisplayState,
+    glyphBitmap: Bitmap?,
+    primaryColor: ColorProvider,
+    secondaryColor: ColorProvider,
+    contentScale: Float,
+) {
+    Row(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (glyphBitmap != null) {
+            Image(
+                provider = ImageProvider(glyphBitmap),
+                contentDescription = state.conditionLabel.ifBlank { state.condition.label },
+                modifier = GlanceModifier.size((34f * contentScale).coerceIn(28f, 40f).dp),
+            )
+            Spacer(modifier = GlanceModifier.width(8.dp))
+        }
+        Text(
+            text = state.tempText,
+            style = TextStyle(
+                color = primaryColor,
+                fontSize = (25f * contentScale).coerceIn(21f, 29f).sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            maxLines = 1,
+        )
+        Spacer(modifier = GlanceModifier.width(12.dp))
+        Column(
+            modifier = GlanceModifier.defaultWeight(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = state.placeName,
+                style = TextStyle(
+                    color = primaryColor,
+                    fontSize = (13f * contentScale).coerceIn(11.5f, 15f).sp,
                     fontWeight = FontWeight.Medium,
                 ),
                 maxLines = 1,
@@ -353,7 +510,7 @@ private fun Wide2x1Layout(
                     text = detail,
                     style = TextStyle(
                         color = secondaryColor,
-                        fontSize = 11.sp,
+                        fontSize = (11f * contentScale).coerceIn(10f, 13f).sp,
                     ),
                     maxLines = 1,
                 )
@@ -368,11 +525,13 @@ private fun Square2x2Layout(
     glyphBitmap: Bitmap?,
     primaryColor: ColorProvider,
     secondaryColor: ColorProvider,
+    contentScale: Float,
 ) {
+    val pad = (16f / contentScale).coerceIn(10f, 20f).dp
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(pad),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -380,7 +539,7 @@ private fun Square2x2Layout(
             text = state.placeName,
             style = TextStyle(
                 color = secondaryColor,
-                fontSize = 12.sp,
+                fontSize = (12f * contentScale).sp,
                 fontWeight = FontWeight.Medium,
             ),
             maxLines = 1,
@@ -391,7 +550,7 @@ private fun Square2x2Layout(
                 Image(
                     provider = ImageProvider(glyphBitmap),
                     contentDescription = state.conditionLabel.ifBlank { state.condition.label },
-                    modifier = GlanceModifier.size(34.dp),
+                    modifier = GlanceModifier.size((34f * contentScale).dp),
                 )
                 Spacer(modifier = GlanceModifier.width(6.dp))
             }
@@ -399,7 +558,7 @@ private fun Square2x2Layout(
                 text = state.tempText,
                 style = TextStyle(
                     color = primaryColor,
-                    fontSize = 32.sp,
+                    fontSize = (31f * contentScale).sp,
                     fontWeight = FontWeight.Bold,
                 ),
                 maxLines = 1,
@@ -408,7 +567,7 @@ private fun Square2x2Layout(
         if (state.conditionLabel.isNotBlank()) {
             Text(
                 text = state.conditionLabel,
-                style = TextStyle(color = primaryColor, fontSize = 12.sp),
+                style = TextStyle(color = primaryColor, fontSize = (12f * contentScale).sp),
                 maxLines = 1,
             )
         }
@@ -419,7 +578,7 @@ private fun Square2x2Layout(
             Spacer(modifier = GlanceModifier.height(2.dp))
             Text(
                 text = meta,
-                style = TextStyle(color = secondaryColor, fontSize = 11.sp),
+                style = TextStyle(color = secondaryColor, fontSize = (11f * contentScale).sp),
                 maxLines = 1,
             )
         }
@@ -432,11 +591,12 @@ private fun Large4x2Layout(
     glyphBitmap: Bitmap?,
     primaryColor: ColorProvider,
     secondaryColor: ColorProvider,
+    contentScale: Float,
 ) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -447,7 +607,7 @@ private fun Large4x2Layout(
                 Image(
                     provider = ImageProvider(glyphBitmap),
                     contentDescription = state.conditionLabel.ifBlank { state.condition.label },
-                    modifier = GlanceModifier.size(38.dp),
+                    modifier = GlanceModifier.size((38f * contentScale).coerceIn(32f, 44f).dp),
                 )
                 Spacer(modifier = GlanceModifier.width(10.dp))
             }
@@ -455,7 +615,7 @@ private fun Large4x2Layout(
                 text = state.tempText,
                 style = TextStyle(
                     color = primaryColor,
-                    fontSize = 34.sp,
+                    fontSize = (33f * contentScale).coerceIn(28f, 38f).sp,
                     fontWeight = FontWeight.Bold,
                 ),
                 maxLines = 1,
@@ -466,7 +626,7 @@ private fun Large4x2Layout(
                     text = state.placeName,
                     style = TextStyle(
                         color = primaryColor,
-                        fontSize = 14.sp,
+                        fontSize = (14f * contentScale).coerceIn(12f, 16f).sp,
                         fontWeight = FontWeight.Bold,
                     ),
                     maxLines = 1,
@@ -477,14 +637,14 @@ private fun Large4x2Layout(
                 if (sub.isNotBlank()) {
                     Text(
                         text = sub,
-                        style = TextStyle(color = secondaryColor, fontSize = 11.sp),
+                        style = TextStyle(color = secondaryColor, fontSize = (11f * contentScale).sp),
                         maxLines = 1,
                     )
                 }
                 if (state.hiLoText.isNotBlank()) {
                     Text(
                         text = state.hiLoText,
-                        style = TextStyle(color = secondaryColor, fontSize = 11.sp),
+                        style = TextStyle(color = secondaryColor, fontSize = (11f * contentScale).sp),
                         maxLines = 1,
                     )
                 }
@@ -516,14 +676,14 @@ private fun Large4x2Layout(
                     ) {
                         Text(
                             text = slot.timeLabel,
-                            style = TextStyle(color = secondaryColor, fontSize = 11.sp),
+                            style = TextStyle(color = secondaryColor, fontSize = (11f * contentScale).sp),
                             maxLines = 1,
                         )
                         Text(
                             text = slot.tempLabel,
                             style = TextStyle(
                                 color = primaryColor,
-                                fontSize = 13.sp,
+                                fontSize = (13f * contentScale).sp,
                                 fontWeight = FontWeight.Bold,
                             ),
                             maxLines = 1,

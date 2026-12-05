@@ -49,6 +49,8 @@ object WeatherWidgetUpdater {
         glanceId: GlanceId,
         overrideShape: WidgetShapeStyle? = null,
         overrideTheme: WidgetBackgroundTheme? = null,
+        overrideThemeMode: WidgetThemeMode? = null,
+        overrideSizePercent: Int? = null,
         overridePlaceId: String? = null,
         isPillWidget: Boolean? = null,
     ): Boolean {
@@ -99,6 +101,12 @@ object WeatherWidgetUpdater {
             }
             if (overrideTheme != null) {
                 prefs[WidgetPrefsKeys.THEME] = overrideTheme.name
+            }
+            if (overrideThemeMode != null) {
+                prefs[WidgetPrefsKeys.THEME_MODE] = overrideThemeMode.name
+            }
+            if (overrideSizePercent != null) {
+                prefs[WidgetPrefsKeys.SIZE_PERCENT] = WidgetPrefsKeys.clampSizePercent(overrideSizePercent)
             }
             if (overridePlaceId != null) {
                 prefs[WidgetPrefsKeys.CONFIGURED_PLACE_ID] = overridePlaceId

@@ -21,17 +21,40 @@ enum class WidgetShapeStyle(val displayName: String) {
     }
 }
 
+/**
+ * Widget background surface role, aligned with Material You / Calendula (`floret-kit`):
+ * - [DYNAMIC] ("Tinted"): `GlanceTheme.colors.secondaryContainer` + `onSecondaryContainer`
+ * - [SURFACE] ("Solid"): `GlanceTheme.colors.widgetBackground` + `onSurface` / `onSurfaceVariant`
+ * - [ACCENT] ("Accent"): `GlanceTheme.colors.primary` + `onPrimary`
+ * - [WEATHER_TINTED] ("Weather Sky"): sky tint derived from current weather condition & day/night
+ * - [TRANSPARENT] ("Transparent"): clear backing with `onSurface` / `onSurfaceVariant` text
+ */
 enum class WidgetBackgroundTheme(val displayName: String) {
     DYNAMIC("Tinted"),
     SURFACE("Solid"),
+    ACCENT("Accent"),
     WEATHER_TINTED("Weather Sky"),
-    LIGHT("Light"),
-    DARK("Dark"),
     TRANSPARENT("Transparent");
 
     companion object {
         fun fromName(name: String?): WidgetBackgroundTheme =
             entries.firstOrNull { it.name == name } ?: DYNAMIC
+    }
+}
+
+/**
+ * Per-widget light/dark override, matching Calendula's `WidgetThemeMode`:
+ * - [SYSTEM]: follows the device theme live via Glance dynamic color resources
+ * - [LIGHT] / [DARK]: pins Glance's dynamic color roles in light or dark mode
+ */
+enum class WidgetThemeMode(val displayName: String) {
+    SYSTEM("Follow system"),
+    LIGHT("Light"),
+    DARK("Dark");
+
+    companion object {
+        fun fromName(name: String?): WidgetThemeMode =
+            entries.firstOrNull { it.name == name } ?: SYSTEM
     }
 }
 
@@ -44,6 +67,8 @@ data class WidgetDisplayState(
     val revision: Int = 0,
     val shape: WidgetShapeStyle = WidgetShapeStyle.COOKIE_9,
     val theme: WidgetBackgroundTheme = WidgetBackgroundTheme.DYNAMIC,
+    val themeMode: WidgetThemeMode = WidgetThemeMode.SYSTEM,
+    val sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
     val configuredPlaceId: String = "",
     val placeName: String = "Weather",
     val tempText: String = "--",
@@ -59,9 +84,15 @@ data class WidgetDisplayState(
 )
 
 object WidgetPrefsKeys {
+    const val MIN_SIZE_PERCENT = 75
+    const val DEFAULT_SIZE_PERCENT = 100
+    const val MAX_SIZE_PERCENT = 115
+
     val REVISION = intPreferencesKey("w_revision")
     val SHAPE = stringPreferencesKey("w_shape")
     val THEME = stringPreferencesKey("w_theme")
+    val THEME_MODE = stringPreferencesKey("w_theme_mode")
+    val SIZE_PERCENT = intPreferencesKey("w_size_percent")
     val CONFIGURED_PLACE_ID = stringPreferencesKey("w_place_id")
     val PLACE_NAME = stringPreferencesKey("w_place_name")
     val TEMP_TEXT = stringPreferencesKey("w_temp_text")
@@ -75,14 +106,37 @@ object WidgetPrefsKeys {
     val UPDATED_TEXT = stringPreferencesKey("w_updated_text")
     val HAS_DATA = booleanPreferencesKey("w_has_data")
 
+    fun clampSizePercent(value: Int?): Int =
+        (value ?: DEFAULT_SIZE_PERCENT).coerceIn(MIN_SIZE_PERCENT, MAX_SIZE_PERCENT)
+
+    /**
+     * Resolves stored theme and theme-mode keys while gracefully migrating legacy `"LIGHT"` / `"DARK"`
+     * values from earlier versions to `SURFACE` + pinned `LIGHT` / `DARK`.
+     */
+    internal fun resolveThemeAndMode(
+        rawTheme: String?,
+        rawThemeMode: String?,
+    ): Pair<WidgetBackgroundTheme, WidgetThemeMode> {
+        return when (rawTheme) {
+            "LIGHT" -> WidgetBackgroundTheme.SURFACE to
+                (rawThemeMode?.let(WidgetThemeMode::fromName) ?: WidgetThemeMode.LIGHT)
+            "DARK" -> WidgetBackgroundTheme.SURFACE to
+                (rawThemeMode?.let(WidgetThemeMode::fromName) ?: WidgetThemeMode.DARK)
+            else -> WidgetBackgroundTheme.fromName(rawTheme) to WidgetThemeMode.fromName(rawThemeMode)
+        }
+    }
+
     fun readState(prefs: Preferences): WidgetDisplayState {
         val condName = prefs[CONDITION_CODE]
         val condition = WeatherCondition.entries.firstOrNull { it.name == condName }
             ?: WeatherCondition.PARTLY_CLOUDY
+        val resolvedTheme = resolveThemeAndMode(prefs[THEME], prefs[THEME_MODE])
         return WidgetDisplayState(
             revision = prefs[REVISION] ?: 0,
             shape = WidgetShapeStyle.fromName(prefs[SHAPE]),
-            theme = WidgetBackgroundTheme.fromName(prefs[THEME]),
+            theme = resolvedTheme.first,
+            themeMode = resolvedTheme.second,
+            sizePercent = clampSizePercent(prefs[SIZE_PERCENT]),
             configuredPlaceId = prefs[CONFIGURED_PLACE_ID].orEmpty(),
             placeName = prefs[PLACE_NAME]?.ifBlank { "Weather" } ?: "Weather",
             tempText = prefs[TEMP_TEXT]?.ifBlank { "--" } ?: "--",

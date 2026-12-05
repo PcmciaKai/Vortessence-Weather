@@ -4,16 +4,16 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.Build
 import android.view.WindowManager
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.ui.graphics.toArgb
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withRotation
 import androidx.graphics.shapes.CornerRounding
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.circle
@@ -23,22 +23,26 @@ import androidx.graphics.shapes.star
 import androidx.graphics.shapes.toPath
 import com.vortessence.weather.core.model.WeatherCondition
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Memory-safe procedural bitmap renderer for borderless Material 3 Expressive widget shapes
- * and vector weather glyphs.
+ * Memory-safe procedural bitmap renderer for borderless Material 3 Expressive widget shapes,
+ * the free-resizing Pixel Weather diagonal pill mask, and vector weather glyphs.
  * Enforces Android 17 (API 37) RemoteViews bitmap memory cap (`6 * W * H`) while keeping total IPC
- * bitmap footprint under ~260 KB across all responsive sizes.
+ * bitmap footprint compact across all widget sizes.
  */
 object WidgetBitmapRenderer {
 
     private const val SHAPE_TARGET_PX = 240
-    private const val GLYPH_TARGET_PX = 72
-    private const val DISTINCT_WIDGET_BITMAPS = 2
+    private const val GLYPH_TARGET_PX = 128
+    private const val DISTINCT_WIDGET_BITMAPS = 3
 
     data class WidgetPalette(
         val containerColor: Int,
@@ -46,6 +50,82 @@ object WidgetBitmapRenderer {
         val secondaryTextColor: Int,
         val isTransparent: Boolean = false,
     )
+
+    internal data class DiagonalPillGeometry(
+        val centerX: Float,
+        val centerY: Float,
+        val length: Float,
+        val thickness: Float,
+        val cornerRadius: Float,
+        val rotationDegrees: Float,
+        val topRightLobeCenterX: Float,
+        val topRightLobeCenterY: Float,
+        val bottomLeftLobeCenterX: Float,
+        val bottomLeftLobeCenterY: Float,
+    )
+
+    /**
+     * Computes exact dimensions and tilt angle for a diagonal stadium running bottom-left to
+     * top-right (`/`) that fits tangent inside any `[0, width] × [0, height]` rectangle.
+     *
+     * [sizePercent] (`75..115`):
+     * - `75..100`: scales outer breathing margin down to flush (`1.5%` at `100%`)
+     * - `100..115`: hugs the slot edges (`0.8%` margin) and increases pill plumpness/fill
+     */
+    internal fun computeDiagonalPillGeometry(
+        width: Float,
+        height: Float,
+        sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
+    ): DiagonalPillGeometry {
+        val safeW = width.coerceAtLeast(16f)
+        val safeH = height.coerceAtLeast(16f)
+        val clamped = WidgetPrefsKeys.clampSizePercent(sizePercent)
+        val scale = clamped / 100f
+
+        val outerInsetFrac = if (scale <= 1f) {
+            (((1f - scale) * 0.42f) + 0.035f).coerceIn(0.035f, 0.14f)
+        } else {
+            (0.035f - ((scale - 1f) * 0.20f)).coerceIn(0.005f, 0.035f)
+        }
+        val capRadiusFactor = if (scale <= 1f) {
+            0.330f
+        } else {
+            (0.330f + ((scale - 1f) * 0.17f)).coerceAtMost(0.356f)
+        }
+
+        val marginX = safeW * outerInsetFrac
+        val marginY = safeH * outerInsetFrac
+        val innerW = (safeW - (marginX * 2f)).coerceAtLeast(8f)
+        val innerH = (safeH - (marginY * 2f)).coerceAtLeast(8f)
+        val minInner = min(innerW, innerH)
+
+        val radius = (minInner * capRadiusFactor).coerceAtMost(minInner * 0.44f)
+        val thickness = radius * 2f
+
+        val trX = safeW - marginX - radius
+        val trY = marginY + radius
+        val blX = marginX + radius
+        val blY = safeH - marginY - radius
+
+        val dx = trX - blX
+        val dy = trY - blY
+        val centerDist = hypot(dx, dy)
+        val length = centerDist + thickness
+        val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+
+        return DiagonalPillGeometry(
+            centerX = safeW * 0.5f,
+            centerY = safeH * 0.5f,
+            length = length,
+            thickness = thickness,
+            cornerRadius = radius,
+            rotationDegrees = angleDeg,
+            topRightLobeCenterX = trX,
+            topRightLobeCenterY = trY,
+            bottomLeftLobeCenterX = blX,
+            bottomLeftLobeCenterY = blY,
+        )
+    }
 
     /**
      * Estimates the Android `system_server` RemoteViews bitmap memory ceiling (`6 * W * H`).
@@ -76,104 +156,177 @@ object WidgetBitmapRenderer {
         return min(desiredSidePx, maxSide).coerceAtLeast(32)
     }
 
+    /**
+     * Computes memory-safe rectangular bitmap dimensions matching `[aspectWidth] / [aspectHeight]`
+     * with longest side capped to [maxSidePx] and total pixel bytes strictly below the per-image cap.
+     */
+    internal fun computeSafeRectSizePx(
+        aspectWidth: Float,
+        aspectHeight: Float,
+        maxSidePx: Int,
+        memoryCapBytes: Long,
+        distinctImageCount: Int,
+        bytesPerPixel: Long = 4L,
+    ): Pair<Int, Int> {
+        val safeW = aspectWidth.coerceAtLeast(1f)
+        val safeH = aspectHeight.coerceAtLeast(1f)
+        val scaleToMax = maxSidePx.toFloat() / max(safeW, safeH)
+        var w = (safeW * scaleToMax).roundToInt().coerceAtLeast(32)
+        var h = (safeH * scaleToMax).roundToInt().coerceAtLeast(32)
+
+        val perImageBudget = (memoryCapBytes / distinctImageCount.coerceAtLeast(1)).coerceAtLeast(16_384L)
+        val currentBytes = w.toLong() * h.toLong() * bytesPerPixel
+        if (currentBytes > perImageBudget) {
+            val downscale = sqrt(perImageBudget.toDouble() / currentBytes.toDouble())
+            w = (w * downscale).toInt().coerceAtLeast(32)
+            h = (h * downscale).toInt().coerceAtLeast(32)
+        }
+        return w to h
+    }
+
     fun isSystemDarkMode(context: Context): Boolean {
         val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return nightMode == Configuration.UI_MODE_NIGHT_YES
     }
 
+    /**
+     * Resolves exact Glance / Calendula Material You widget colors (`@android:color/system_*` on API 31+)
+     * for live Compose previews in [WidgetConfigActivity] so the preview matches the placed
+     * home-screen widget and Calendula (`floret-kit`) bit-for-bit.
+     */
     fun resolvePalette(
         context: Context,
         theme: WidgetBackgroundTheme,
-        condition: WeatherCondition,
-        isDay: Boolean,
+        themeMode: WidgetThemeMode = WidgetThemeMode.SYSTEM,
+        condition: WeatherCondition = WeatherCondition.PARTLY_CLOUDY,
+        isDay: Boolean = true,
         systemDark: Boolean = isSystemDarkMode(context),
-    ): WidgetPalette = when (theme) {
-        WidgetBackgroundTheme.DYNAMIC -> resolveDynamicTintedPalette(context, systemDark)
-        WidgetBackgroundTheme.SURFACE -> resolveDynamicSolidPalette(context, systemDark)
-        WidgetBackgroundTheme.WEATHER_TINTED -> resolveWeatherTintedPalette(condition, isDay)
-        WidgetBackgroundTheme.LIGHT -> WidgetPalette(
-            containerColor = 0xFFF3F6FC.toInt(),
-            primaryTextColor = 0xFF191C20.toInt(),
-            secondaryTextColor = 0xFF44474E.toInt(),
-        )
-        WidgetBackgroundTheme.DARK -> WidgetPalette(
-            containerColor = 0xFF1E2329.toInt(),
-            primaryTextColor = 0xFFE3E8EE.toInt(),
-            secondaryTextColor = 0xFFC4C7CF.toInt(),
-        )
-        WidgetBackgroundTheme.TRANSPARENT -> WidgetPalette(
-            containerColor = 0x00000000,
-            primaryTextColor = (if (systemDark) 0xFFFFFFFF else 0xFF141B24).toInt(),
-            secondaryTextColor = (if (systemDark) 0xFFE2EAF5 else 0xFF334154).toInt(),
-            isTransparent = true,
-        )
+    ): WidgetPalette {
+        val effectiveNight = when (themeMode) {
+            WidgetThemeMode.SYSTEM -> systemDark
+            WidgetThemeMode.LIGHT -> false
+            WidgetThemeMode.DARK -> true
+        }
+        val useDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+        return when (theme) {
+            WidgetBackgroundTheme.DYNAMIC -> WidgetPalette(
+                containerColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_accent2_700 else android.R.color.system_accent2_100,
+                        fallback = if (effectiveNight) 0xFF33495E.toInt() else 0xFFD6E4F7.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFF33495E.toInt() else 0xFFD6E4F7.toInt()
+                },
+                primaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_accent2_100 else android.R.color.system_accent2_900,
+                        fallback = if (effectiveNight) 0xFFD4E6FA.toInt() else 0xFF102033.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFFD4E6FA.toInt() else 0xFF102033.toInt()
+                },
+                secondaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_accent2_100 else android.R.color.system_accent2_900,
+                        fallback = if (effectiveNight) 0xFFD4E6FA.toInt() else 0xFF102033.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFFD4E6FA.toInt() else 0xFF102033.toInt()
+                },
+            )
+            WidgetBackgroundTheme.SURFACE -> WidgetPalette(
+                containerColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_accent2_800 else android.R.color.system_accent2_50,
+                        fallback = if (effectiveNight) 0xFF1F2730.toInt() else 0xFFECF2FA.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFF1F2730.toInt() else 0xFFECF2FA.toInt()
+                },
+                primaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_neutral1_100 else android.R.color.system_neutral1_900,
+                        fallback = if (effectiveNight) 0xFFE2E2E6.toInt() else 0xFF1A1C1E.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFFE2E2E6.toInt() else 0xFF1A1C1E.toInt()
+                },
+                secondaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_neutral2_200 else android.R.color.system_neutral2_700,
+                        fallback = if (effectiveNight) 0xFFC4C6D0.toInt() else 0xFF44474E.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFFC4C6D0.toInt() else 0xFF44474E.toInt()
+                },
+            )
+            WidgetBackgroundTheme.ACCENT -> WidgetPalette(
+                containerColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_accent1_200 else android.R.color.system_accent1_600,
+                        fallback = if (effectiveNight) 0xFFA2C9FF.toInt() else 0xFF1E5FA8.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFFA2C9FF.toInt() else 0xFF1E5FA8.toInt()
+                },
+                primaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_accent1_800 else android.R.color.system_accent1_0,
+                        fallback = if (effectiveNight) 0xFF00315F.toInt() else 0xFFFFFFFF.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFF00315F.toInt() else 0xFFFFFFFF.toInt()
+                },
+                secondaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_accent1_800 else android.R.color.system_accent1_0,
+                        fallback = if (effectiveNight) 0xFF00315F.toInt() else 0xFFFFFFFF.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFF00315F.toInt() else 0xFFFFFFFF.toInt()
+                },
+            )
+            WidgetBackgroundTheme.WEATHER_TINTED -> resolveWeatherTintedPalette(condition, isDay)
+            WidgetBackgroundTheme.TRANSPARENT -> WidgetPalette(
+                containerColor = 0x00000000,
+                primaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_neutral1_100 else android.R.color.system_neutral1_900,
+                        fallback = if (effectiveNight) 0xFFFFFFFF.toInt() else 0xFF141B24.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFFFFFFFF.toInt() else 0xFF141B24.toInt()
+                },
+                secondaryTextColor = if (useDynamic) {
+                    resolveSystemColor(
+                        context,
+                        if (effectiveNight) android.R.color.system_neutral2_200 else android.R.color.system_neutral2_700,
+                        fallback = if (effectiveNight) 0xFFE2EAF5.toInt() else 0xFF334154.toInt(),
+                    )
+                } else {
+                    if (effectiveNight) 0xFFE2EAF5.toInt() else 0xFF334154.toInt()
+                },
+                isTransparent = true,
+            )
+        }
     }
 
-    /**
-     * Soft Material You tinted surface matching Calendula's `WidgetBackground.TINTED`
-     * (`secondaryContainer` fill + `onSecondaryContainer` text).
-     */
-    private fun resolveDynamicTintedPalette(context: Context, systemDark: Boolean): WidgetPalette {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val scheme = runCatching {
-                if (systemDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            }.getOrNull()
-            if (scheme != null) {
-                return WidgetPalette(
-                    containerColor = scheme.secondaryContainer.toArgb(),
-                    primaryTextColor = scheme.onSecondaryContainer.toArgb(),
-                    secondaryTextColor = scheme.onSecondaryContainer.copy(alpha = 0.78f).toArgb(),
-                )
-            }
-        }
-        return if (systemDark) {
-            WidgetPalette(
-                containerColor = 0xFF33495E.toInt(),
-                primaryTextColor = 0xFFD4E6FA.toInt(),
-                secondaryTextColor = 0xFFB0C8E2.toInt(),
-            )
-        } else {
-            WidgetPalette(
-                containerColor = 0xFFD6E4F7.toInt(),
-                primaryTextColor = 0xFF102033.toInt(),
-                secondaryTextColor = 0xFF354B63.toInt(),
-            )
-        }
-    }
+    private fun resolveSystemColor(context: Context, resId: Int, fallback: Int): Int =
+        runCatching { ContextCompat.getColor(context, resId) }.getOrDefault(fallback)
 
-    /**
-     * Clean Material You neutral widget surface matching Calendula's `WidgetBackground.SOLID`
-     * (`surfaceContainer` fill + `onSurface` / `onSurfaceVariant` text).
-     */
-    private fun resolveDynamicSolidPalette(context: Context, systemDark: Boolean): WidgetPalette {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val scheme = runCatching {
-                if (systemDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            }.getOrNull()
-            if (scheme != null) {
-                return WidgetPalette(
-                    containerColor = scheme.surfaceContainer.toArgb(),
-                    primaryTextColor = scheme.onSurface.toArgb(),
-                    secondaryTextColor = scheme.onSurfaceVariant.toArgb(),
-                )
-            }
-        }
-        return if (systemDark) {
-            WidgetPalette(
-                containerColor = 0xFF1D2024.toInt(),
-                primaryTextColor = 0xFFE2E2E6.toInt(),
-                secondaryTextColor = 0xFFC4C6D0.toInt(),
-            )
-        } else {
-            WidgetPalette(
-                containerColor = 0xFFEDF1F8.toInt(),
-                primaryTextColor = 0xFF1A1C1E.toInt(),
-                secondaryTextColor = 0xFF44474E.toInt(),
-            )
-        }
-    }
-
-    private fun resolveWeatherTintedPalette(condition: WeatherCondition, isDay: Boolean): WidgetPalette = when {
+    internal fun resolveWeatherTintedPalette(condition: WeatherCondition, isDay: Boolean): WidgetPalette = when {
         !isDay -> WidgetPalette(
             containerColor = 0xFF1B2B45.toInt(),
             primaryTextColor = 0xFFF2F6FF.toInt(),
@@ -246,13 +399,40 @@ object WidgetBitmapRenderer {
     }.normalized()
 
     /**
-     * Renders the configured borderless expressive shape background to a compact ARGB_8888 [Bitmap]
-     * bounded by the Android 17 RemoteViews memory cap.
+     * Renders a pure-white anti-aliased expressive shape mask bitmap for live `ColorFilter.tint`
+     * in Glance widgets, honoring [sizePercent] for slot margin fill.
+     */
+    fun renderShapeMaskBitmap(
+        context: Context,
+        shape: WidgetShapeStyle,
+        sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
+    ): Bitmap = renderShapeBitmapInternal(context, shape, AndroidColor.WHITE, sizePercent)
+
+    /**
+     * Renders a colored borderless expressive shape bitmap (used by Compose previews).
      */
     fun renderShapeBackgroundBitmap(
         context: Context,
         shape: WidgetShapeStyle,
         palette: WidgetPalette,
+        sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
+    ): Bitmap {
+        if (palette.isTransparent) {
+            val side = computeSafeSquareSizePx(
+                desiredSidePx = SHAPE_TARGET_PX,
+                memoryCapBytes = calculateWidgetMemoryCapBytes(context),
+                distinctImageCount = DISTINCT_WIDGET_BITMAPS,
+            )
+            return createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        }
+        return renderShapeBitmapInternal(context, shape, palette.containerColor, sizePercent)
+    }
+
+    private fun renderShapeBitmapInternal(
+        context: Context,
+        shape: WidgetShapeStyle,
+        fillColor: Int,
+        sizePercent: Int,
     ): Bitmap {
         val side = computeSafeSquareSizePx(
             desiredSidePx = SHAPE_TARGET_PX,
@@ -260,10 +440,14 @@ object WidgetBitmapRenderer {
             distinctImageCount = DISTINCT_WIDGET_BITMAPS,
         )
         val bitmap = createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        if (palette.isTransparent) return bitmap
-
         val canvas = Canvas(bitmap)
-        val inset = side * 0.015f
+        val scale = WidgetPrefsKeys.clampSizePercent(sizePercent) / 100f
+        val insetFrac = if (scale <= 1f) {
+            (((1f - scale) * 0.45f) + 0.015f).coerceIn(0.015f, 0.14f)
+        } else {
+            0.005f
+        }
+        val inset = side * insetFrac
         val drawSpan = side - (inset * 2f)
         val path = buildExpressivePolygon(shape).toPath()
         val matrix = Matrix().apply {
@@ -274,15 +458,90 @@ object WidgetBitmapRenderer {
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = palette.containerColor
+            color = fillColor
         }
         canvas.drawPath(path, fillPaint)
-
         return bitmap
     }
 
     /**
-     * Renders a crisp vector weather condition icon into a small 72x72 ARGB_8888 [Bitmap] (~20 KB).
+     * Renders a pure-white anti-aliased **Pixel Weather Diagonal Pill** mask bitmap adapted to the
+     * exact `[widthDp] × [heightDp]` slot aspect ratio and [sizePercent], ready for live
+     * `ColorFilter.tint` in Glance.
+     */
+    fun renderDiagonalPillMaskBitmap(
+        context: Context,
+        widthDp: Float = 140f,
+        heightDp: Float = 140f,
+        sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
+    ): Bitmap = renderDiagonalPillInternal(context, AndroidColor.WHITE, widthDp, heightDp, sizePercent)
+
+    /**
+     * Renders a colored borderless Pixel Weather Diagonal Pill bitmap for Compose previews.
+     */
+    fun renderDiagonalPillPreviewBitmap(
+        context: Context,
+        palette: WidgetPalette,
+        widthDp: Float = 140f,
+        heightDp: Float = 140f,
+        sizePercent: Int = WidgetPrefsKeys.DEFAULT_SIZE_PERCENT,
+    ): Bitmap {
+        if (palette.isTransparent) {
+            val dims = computeSafeRectSizePx(
+                aspectWidth = widthDp,
+                aspectHeight = heightDp,
+                maxSidePx = SHAPE_TARGET_PX,
+                memoryCapBytes = calculateWidgetMemoryCapBytes(context),
+                distinctImageCount = DISTINCT_WIDGET_BITMAPS,
+            )
+            return createBitmap(dims.first, dims.second, Bitmap.Config.ARGB_8888)
+        }
+        return renderDiagonalPillInternal(context, palette.containerColor, widthDp, heightDp, sizePercent)
+    }
+
+    private fun renderDiagonalPillInternal(
+        context: Context,
+        fillColor: Int,
+        widthDp: Float,
+        heightDp: Float,
+        sizePercent: Int,
+    ): Bitmap {
+        val dims = computeSafeRectSizePx(
+            aspectWidth = widthDp,
+            aspectHeight = heightDp,
+            maxSidePx = SHAPE_TARGET_PX,
+            memoryCapBytes = calculateWidgetMemoryCapBytes(context),
+            distinctImageCount = DISTINCT_WIDGET_BITMAPS,
+        )
+        val bitmap = createBitmap(dims.first, dims.second, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val geom = computeDiagonalPillGeometry(
+            width = dims.first.toFloat(),
+            height = dims.second.toFloat(),
+            sizePercent = sizePercent,
+        )
+        val rect = RectF(
+            geom.centerX - geom.length * 0.5f,
+            geom.centerY - geom.thickness * 0.5f,
+            geom.centerX + geom.length * 0.5f,
+            geom.centerY + geom.thickness * 0.5f,
+        )
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = fillColor
+        }
+        canvas.withRotation(
+            degrees = geom.rotationDegrees,
+            pivotX = geom.centerX,
+            pivotY = geom.centerY,
+        ) {
+            drawRoundRect(rect, geom.cornerRadius, geom.cornerRadius, fillPaint)
+        }
+        return bitmap
+    }
+
+    /**
+     * Renders a crisp vector weather condition icon into a compact 128×128 ARGB_8888 [Bitmap] (~64 KB).
      */
     fun renderWeatherGlyphBitmap(
         context: Context,
