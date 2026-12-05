@@ -9,19 +9,19 @@ class WidgetConfigAndMemoryTest {
     @Test
     fun hourlySlots_roundTripEncodesAndDecodesSanitizedValues() {
         val slots = listOf(
-            WidgetHourlySlot("14:00", "21°"),
-            WidgetHourlySlot("15:00", "22°"),
-            WidgetHourlySlot("16:00", "20°"),
-            WidgetHourlySlot("17:00", "18°"),
-            WidgetHourlySlot("18:00", "17°"), // truncated beyond 4
+            WidgetHourlySlot("14:00", "21°C"),
+            WidgetHourlySlot("15:00", "22°C"),
+            WidgetHourlySlot("16:00", "20°C"),
+            WidgetHourlySlot("17:00", "18°C"),
+            WidgetHourlySlot("18:00", "17°C"), // truncated beyond 4
         )
         val encoded = WidgetPrefsKeys.encodeHourlySlots(slots)
         val decoded = WidgetPrefsKeys.decodeHourlySlots(encoded)
         assertEquals(4, decoded.size)
         assertEquals("14:00", decoded[0].timeLabel)
-        assertEquals("21°", decoded[0].tempLabel)
+        assertEquals("21°C", decoded[0].tempLabel)
         assertEquals("17:00", decoded[3].timeLabel)
-        assertEquals("18°", decoded[3].tempLabel)
+        assertEquals("18°C", decoded[3].tempLabel)
     }
 
     @Test

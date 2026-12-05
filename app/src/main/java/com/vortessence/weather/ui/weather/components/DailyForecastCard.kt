@@ -411,9 +411,9 @@ private fun DailyChartCanvas(
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
         )
 
-        // Plotted points & temperature labels for every displayed day
-        val labelFontSize = if (count >= 9) 9.5.sp else 10.sp
-        val activeFontSize = if (count >= 9) 10.5.sp else 11.sp
+        // Plotted points & temperature labels for every displayed day (sized cleanly for full °C/°F units)
+        val labelFontSize = if (count >= 9) 8.5.sp else 9.5.sp
+        val activeFontSize = if (count >= 9) 9.5.sp else 10.5.sp
         val normalHiStyle = TextStyle(color = highColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)
         val activeHiStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
         val normalLoStyle = TextStyle(color = lowColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)

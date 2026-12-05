@@ -18,20 +18,25 @@ import kotlin.math.roundToInt
 
 /**
  * Pushes updated weather snapshots from SQLite/repository into active [WeatherGlanceWidget]
- * DataStore preferences and immediately triggers [WeatherGlanceWidget.update] so widget UI
- * never stays stale after hourly background syncs or in-app refreshes.
+ * and [WeatherPillGlanceWidget] DataStore preferences and immediately triggers widget updates
+ * so widget UI never stays stale after hourly background syncs or in-app refreshes.
  */
 object WeatherWidgetUpdater {
 
     suspend fun updateAllWeatherWidgets(context: Context) {
         val manager = GlanceAppWidgetManager(context)
-        val glanceIds = runCatching {
+        val expressiveIds = runCatching {
             manager.getGlanceIds(WeatherGlanceWidget::class.java)
         }.getOrDefault(emptyList())
-        if (glanceIds.isEmpty()) return
+        for (glanceId in expressiveIds) {
+            runCatching { updateSingleWidget(context, glanceId, isPillWidget = false) }
+        }
 
-        for (glanceId in glanceIds) {
-            runCatching { updateSingleWidget(context, glanceId) }
+        val pillIds = runCatching {
+            manager.getGlanceIds(WeatherPillGlanceWidget::class.java)
+        }.getOrDefault(emptyList())
+        for (glanceId in pillIds) {
+            runCatching { updateSingleWidget(context, glanceId, isPillWidget = true) }
         }
     }
 
@@ -45,6 +50,7 @@ object WeatherWidgetUpdater {
         overrideShape: WidgetShapeStyle? = null,
         overrideTheme: WidgetBackgroundTheme? = null,
         overridePlaceId: String? = null,
+        isPillWidget: Boolean? = null,
     ): Boolean {
         val app = (context.applicationContext as? WeatherApplication) ?: return false
         val container = app.container
@@ -80,7 +86,12 @@ object WeatherWidgetUpdater {
             if (!list.isEmpty) list[0] else Locale.ROOT
         }
 
-        val widget = WeatherGlanceWidget()
+        val resolvedIsPill = isPillWidget ?: runCatching {
+            GlanceAppWidgetManager(context)
+                .getGlanceIds(WeatherPillGlanceWidget::class.java)
+                .contains(glanceId)
+        }.getOrDefault(false)
+
         updateAppWidgetState(context, glanceId) { prefs ->
             prefs[WidgetPrefsKeys.REVISION] = (prefs[WidgetPrefsKeys.REVISION] ?: 0) + 1
             if (overrideShape != null) {
@@ -152,7 +163,7 @@ object WeatherWidgetUpdater {
                 prefs[WidgetPrefsKeys.HAS_DATA] = true
             } else {
                 prefs[WidgetPrefsKeys.PLACE_NAME] = targetPlace?.name ?: "Open Weather"
-                prefs[WidgetPrefsKeys.TEMP_TEXT] = "--°"
+                prefs[WidgetPrefsKeys.TEMP_TEXT] = "--"
                 prefs[WidgetPrefsKeys.FEELS_TEXT] = ""
                 prefs[WidgetPrefsKeys.HILO_TEXT] = "Tap to set up"
                 prefs[WidgetPrefsKeys.CONDITION_LABEL] = ""
@@ -161,7 +172,11 @@ object WeatherWidgetUpdater {
                 prefs[WidgetPrefsKeys.HAS_DATA] = false
             }
         }
-        widget.update(context, glanceId)
+        if (resolvedIsPill) {
+            WeatherPillGlanceWidget().update(context, glanceId)
+        } else {
+            WeatherGlanceWidget().update(context, glanceId)
+        }
         return (targetPlace != null) && (snapshot != null)
     }
 }

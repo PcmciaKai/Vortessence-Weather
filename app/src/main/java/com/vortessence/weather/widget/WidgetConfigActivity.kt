@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,6 +34,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -62,16 +65,19 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.vortessence.weather.R
 import com.vortessence.weather.WeatherApplication
+import com.vortessence.weather.core.model.UnitFormatter
+import com.vortessence.weather.core.model.TemperatureUnit
 import com.vortessence.weather.core.model.WeatherCondition
 import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.work.WeatherSyncWorker
 import com.vortessence.weather.ui.theme.WeatherTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Configuration and reconfiguration screen for [WeatherGlanceWidget].
- * Allows choosing the Material 3 Expressive shape, background theme (Material You / Weather Sky /
- * Bright / Dark / Transparent), and bound location with a live pixel-accurate preview.
+ * Configuration and reconfiguration screen for [WeatherGlanceWidget] and [WeatherPillGlanceWidget].
+ * Allows choosing the Material 3 Expressive shape (for the shape widget), background style
+ * (Tinted / Solid / Weather Sky / Light / Dark / Transparent), and bound location with a live preview.
  */
 class WidgetConfigActivity : ComponentActivity() {
 
@@ -97,13 +103,25 @@ class WidgetConfigActivity : ComponentActivity() {
             return
         }
 
+        val isPillWidget = runCatching {
+            AppWidgetManager.getInstance(this)
+                .getAppWidgetInfo(appWidgetId)
+                ?.provider
+                ?.className == WeatherPillWidgetReceiver::class.java.name
+        }.getOrDefault(false)
+
         val container = (application as WeatherApplication).container
 
         setContent {
             WeatherTheme {
                 WidgetConfigScreen(
                     appWidgetId = appWidgetId,
+                    isPillWidget = isPillWidget,
                     loadSavedPlaces = { container.database.getSavedPlaces() },
+                    loadTempUnit = {
+                        runCatching { container.settingsRepository.settings.first().units.temperature }
+                            .getOrDefault(TemperatureUnit.CELSIUS)
+                    },
                     onSaveComplete = {
                         setResult(
                             RESULT_OK,
@@ -120,7 +138,9 @@ class WidgetConfigActivity : ComponentActivity() {
 @Composable
 private fun WidgetConfigScreen(
     appWidgetId: Int,
+    isPillWidget: Boolean,
     loadSavedPlaces: suspend () -> List<WeatherPlace>,
+    loadTempUnit: suspend () -> TemperatureUnit,
     onSaveComplete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -128,13 +148,15 @@ private fun WidgetConfigScreen(
     val systemDark = isSystemInDarkTheme()
 
     var selectedShape by remember { mutableStateOf(WidgetShapeStyle.COOKIE_9) }
-    var selectedTheme by remember { mutableStateOf(WidgetBackgroundTheme.WEATHER_TINTED) }
+    var selectedTheme by remember { mutableStateOf(WidgetBackgroundTheme.DYNAMIC) }
     var selectedPlaceId by remember { mutableStateOf("") }
     var savedPlaces by remember { mutableStateOf<List<WeatherPlace>>(emptyList()) }
+    var tempUnit by remember { mutableStateOf(TemperatureUnit.CELSIUS) }
     var isSaving by remember { mutableStateOf(value = false) }
 
     LaunchedEffect(appWidgetId) {
         savedPlaces = runCatching { loadSavedPlaces() }.getOrDefault(emptyList())
+        tempUnit = runCatching { loadTempUnit() }.getOrDefault(TemperatureUnit.CELSIUS)
         val glanceId = runCatching {
             GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
         }.getOrNull()
@@ -160,8 +182,12 @@ private fun WidgetConfigScreen(
             systemDark = systemDark,
         )
     }
-    val previewShapeBitmap = remember(selectedShape, previewPalette) {
-        WidgetBitmapRenderer.renderShapeBackgroundBitmap(context, selectedShape, previewPalette)
+    val previewShapeBitmap = remember(selectedShape, previewPalette, isPillWidget) {
+        if (isPillWidget || previewPalette.isTransparent) {
+            null
+        } else {
+            WidgetBitmapRenderer.renderShapeBackgroundBitmap(context, selectedShape, previewPalette)
+        }
     }
     val previewGlyphBitmap = remember(systemDark) {
         WidgetBitmapRenderer.renderWeatherGlyphBitmap(context, WeatherCondition.PARTLY_CLOUDY, !systemDark)
@@ -172,6 +198,9 @@ private fun WidgetConfigScreen(
         } else {
             savedPlaces.firstOrNull { it.id == selectedPlaceId }?.name ?: "Berlin"
         }
+    }
+    val previewTempText = remember(tempUnit) {
+        UnitFormatter.formatTemperature(21.0, tempUnit)
     }
 
     Scaffold(
@@ -200,9 +229,10 @@ private fun WidgetConfigScreen(
                                 val hasData = WeatherWidgetUpdater.updateSingleWidget(
                                     context = context,
                                     glanceId = glanceId,
-                                    overrideShape = selectedShape,
+                                    overrideShape = if (isPillWidget) null else selectedShape,
                                     overrideTheme = selectedTheme,
                                     overridePlaceId = selectedPlaceId,
+                                    isPillWidget = isPillWidget,
                                 )
                                 if (!hasData && savedPlaces.isNotEmpty()) {
                                     val syncRequest = OneTimeWorkRequestBuilder<WeatherSyncWorker>()
@@ -242,7 +272,7 @@ private fun WidgetConfigScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Live Material 3 Expressive Widget Preview
+            // Live Material 3 Expressive Widget Preview (Pill or Shape)
             item(key = "live_preview") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -258,78 +288,131 @@ private fun WidgetConfigScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier.size(132.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                bitmap = previewShapeBitmap.asImageBitmap(),
-                                contentDescription = selectedShape.displayName,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
+                        if (isPillWidget) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (previewPalette.isTransparent) {
+                                    Color.Transparent
+                                } else {
+                                    Color(previewPalette.containerColor)
+                                },
+                                modifier = Modifier
+                                    .width(204.dp)
+                                    .height(72.dp),
                             ) {
-                                Image(
-                                    bitmap = previewGlyphBitmap.asImageBitmap(),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                                Text(
-                                    text = "21°",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(previewPalette.primaryTextColor),
-                                )
-                                Text(
-                                    text = previewPlaceName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(previewPalette.secondaryTextColor),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Image(
+                                        bitmap = previewGlyphBitmap.asImageBitmap(),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                    Column {
+                                        Text(
+                                            text = previewTempText,
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(previewPalette.primaryTextColor),
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            text = previewPlaceName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color(previewPalette.secondaryTextColor),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
+                            Text(
+                                text = "2×1 Pill • Freely resizable • Updates hourly",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier.size(132.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (previewShapeBitmap != null) {
+                                    Image(
+                                        bitmap = previewShapeBitmap.asImageBitmap(),
+                                        contentDescription = selectedShape.displayName,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Image(
+                                        bitmap = previewGlyphBitmap.asImageBitmap(),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                    Text(
+                                        text = previewTempText,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(previewPalette.primaryTextColor),
+                                    )
+                                    Text(
+                                        text = previewPlaceName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(previewPalette.secondaryTextColor),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Resizable from 1×1 up to 4×2 • Updates hourly",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        Text(
-                            text = "Resizable from 1×1 up to 4×2 • Updates hourly",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
 
-            // Expressive Shape Picker
-            item(key = "shape_picker") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+            // Expressive Shape Picker (only for the shape widget)
+            if (!isPillWidget) {
+                item(key = "shape_picker") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                     ) {
-                        Text(
-                            text = "Expressive Shape",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            WidgetShapeStyle.entries.forEach { shape ->
-                                FilterChip(
-                                    selected = selectedShape == shape,
-                                    onClick = { selectedShape = shape },
-                                    label = { Text(shape.displayName) },
-                                )
+                            Text(
+                                text = "Expressive Shape",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                WidgetShapeStyle.entries.forEach { shape ->
+                                    FilterChip(
+                                        selected = selectedShape == shape,
+                                        onClick = { selectedShape = shape },
+                                        label = { Text(shape.displayName) },
+                                    )
+                                }
                             }
                         }
                     }

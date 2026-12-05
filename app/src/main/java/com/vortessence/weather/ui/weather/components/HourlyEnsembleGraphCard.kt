@@ -259,7 +259,7 @@ fun HourlyEnsembleGraphCard(
                 onSelectIndex = selectIndex,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(168.dp),
+                    .height(180.dp),
             )
 
             // Tightly-spaced clickable time axis labels with weather icons directly underneath
@@ -590,8 +590,9 @@ private fun HourlyChartCanvas(
         },
     ) {
         if (count == 0) return@Canvas
+        val hasSecondaryCurve = (tab == HourlyMetricTab.TEMPERATURE) || (tab == HourlyMetricTab.WIND)
         val padTop = 26.dp.toPx()
-        val padBottom = 5.dp.toPx()
+        val padBottom = if (hasSecondaryCurve) 18.dp.toPx() else 5.dp.toPx()
         val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
         val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
 
@@ -734,7 +735,7 @@ private fun HourlyChartCanvas(
             )
         }
 
-        // Anchor data point dots + compact value labels right on the graph
+        // Anchor data point dots + compact value labels for both primary & secondary (feels-like / gusts) curves
         val labelStyle = TextStyle(
             color = indicatorColor.copy(alpha = 0.90f),
             fontSize = 10.sp,
@@ -745,16 +746,31 @@ private fun HourlyChartCanvas(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
         )
+        val secondaryLabelStyle = TextStyle(
+            color = secondaryColor.copy(alpha = 0.92f),
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        val selectedSecondaryLabelStyle = TextStyle(
+            color = indicatorColor.copy(alpha = 0.85f),
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
 
         anchorIndices.forEach { idx ->
             val ev = ensembles.getOrNull(idx) ?: return@forEach
             val cx = xFor(idx)
             val cy = yFor(ev.weightedMean)
             val isSelected = idx == selectedIndex
+            val secVal = secondaryValues.getOrNull(idx)?.takeIf { it.isFinite() }
+            val secY = secVal?.let { yFor(it) }
 
             if (!isSelected) {
                 drawCircle(color = primaryColor, radius = 4.2f, center = Offset(cx, cy))
                 drawCircle(color = indicatorColor.copy(alpha = 0.85f), radius = 2.0f, center = Offset(cx, cy))
+            }
+            if (secY != null) {
+                drawCircle(color = secondaryColor, radius = 3.0f, center = Offset(cx, secY))
             }
 
             val valueLabel = formatCompactGraphValue(ev.weightedMean, tab, units)
@@ -762,6 +778,36 @@ private fun HourlyChartCanvas(
                 text = valueLabel,
                 style = if (isSelected) selectedLabelStyle else labelStyle,
             )
+            val secMeasured = secVal?.let {
+                textMeasurer.measure(
+                    text = formatCompactGraphValue(it, tab, units),
+                    style = if (isSelected) selectedSecondaryLabelStyle else secondaryLabelStyle,
+                )
+            }
+
+            // Smart vertical placement so primary & secondary (feels-like / gusts) labels never collide:
+            // whoever is higher on screen sits above its point, whoever is lower sits below its point.
+            val secondaryAbovePrimary = (secY != null) && (secY < cy)
+            val bottomLimit = (size.height - 1.dp.toPx()).coerceAtLeast(padTop)
+            val primYPos: Float
+            val secYPos: Float?
+
+            if ((secY != null) && (secMeasured != null)) {
+                if (secondaryAbovePrimary) {
+                    val sY = (secY - secMeasured.size.height - 6.dp.toPx()).coerceAtLeast(1f)
+                    val desiredPrimY = (cy + 6.dp.toPx()).coerceAtLeast(sY + secMeasured.size.height + 2.dp.toPx())
+                    primYPos = desiredPrimY.coerceAtMost((bottomLimit - measured.size.height).coerceAtLeast(1f))
+                    secYPos = sY
+                } else {
+                    val pY = (cy - measured.size.height - 7.dp.toPx()).coerceAtLeast(1f)
+                    val desiredSecY = (secY + 5.dp.toPx()).coerceAtLeast(pY + measured.size.height + 2.dp.toPx())
+                    primYPos = pY
+                    secYPos = desiredSecY.coerceAtMost((bottomLimit - secMeasured.size.height).coerceAtLeast(1f))
+                }
+            } else {
+                primYPos = (cy - measured.size.height - 8.dp.toPx()).coerceAtLeast(2f)
+                secYPos = null
+            }
 
             // On Wind tab, draw a crisp wind direction arrowhead next to the speed label!
             if (tab == HourlyMetricTab.WIND) {
@@ -769,11 +815,10 @@ private fun HourlyChartCanvas(
                 val arrowSpace = if (deg != null) 14.dp.toPx() else 0f
                 val totalLabelW = measured.size.width + arrowSpace
                 val textX = (cx - totalLabelW * 0.5f).coerceIn(2f, (size.width - totalLabelW - 2f).coerceAtLeast(2f))
-                val textY = (cy - measured.size.height - 9.dp.toPx()).coerceAtLeast(2f)
-                drawText(measured, topLeft = Offset(textX, textY))
+                drawText(measured, topLeft = Offset(textX, primYPos))
                 if (deg != null) {
                     drawWindDirectionArrow(
-                        center = Offset(textX + measured.size.width + 8.dp.toPx(), textY + measured.size.height * 0.5f),
+                        center = Offset(textX + measured.size.width + 8.dp.toPx(), primYPos + measured.size.height * 0.5f),
                         directionFromDeg = deg,
                         radius = 5.5.dp.toPx(),
                         color = if (isSelected) indicatorColor else primaryColor,
@@ -782,8 +827,13 @@ private fun HourlyChartCanvas(
             } else {
                 val textX = (cx - measured.size.width * 0.5f)
                     .coerceIn(2f, (size.width - measured.size.width - 2f).coerceAtLeast(2f))
-                val textY = (cy - measured.size.height - 8.dp.toPx()).coerceAtLeast(2f)
-                drawText(measured, topLeft = Offset(textX, textY))
+                drawText(measured, topLeft = Offset(textX, primYPos))
+            }
+
+            if ((secMeasured != null) && (secYPos != null)) {
+                val secTextX = (cx - secMeasured.size.width * 0.5f)
+                    .coerceIn(2f, (size.width - secMeasured.size.width - 2f).coerceAtLeast(2f))
+                drawText(secMeasured, topLeft = Offset(secTextX, secYPos))
             }
         }
 
@@ -913,7 +963,7 @@ private fun formatTabValue(value: Double, tab: HourlyMetricTab, units: UnitPrefe
 }
 
 private fun formatCompactGraphValue(value: Double, tab: HourlyMetricTab, units: UnitPreferences): String = when (tab) {
-    HourlyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature, includeUnit = false)
+    HourlyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature)
     HourlyMetricTab.PRECIPITATION -> "${value.roundToInt()}%"
     HourlyMetricTab.WIND -> "${UnitFormatter.convertWindSpeed(value, units.windSpeed).roundToInt()}"
     HourlyMetricTab.PRESSURE -> "${UnitFormatter.convertPressure(value, units.pressure).roundToInt()}"

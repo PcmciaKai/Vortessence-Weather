@@ -7,5 +7,7 @@
     <string name="action_back">Back</string>
     <string name="widget_weather_label">Weather Expressive</string>
     <string name="widget_weather_description">Resizable 1x1+ Material 3 Expressive weather widget with customizable shape, theme, and hourly updates.</string>
+    <string name="widget_pill_label">Weather Pill</string>
+    <string name="widget_pill_description">Freely resizable 2x1+ weather pill widget with Material You colors and hourly updates.</string>
     <string name="widget_config_title">Customize Widget</string>
 </resources>

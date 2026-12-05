@@ -82,7 +82,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 @Composable
 fun WeatherWarningsBanner(
@@ -388,40 +387,75 @@ fun CompactCurrentMetricsCard(
                             }
                         }
 
-                        val columnsPerRow = when {
-                            extras.size <= 3 -> extras.size.coerceAtLeast(1)
-                            extras.size == 4 -> 2
-                            else -> 3
-                        }
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            extras.chunked(columnsPerRow).forEach { rowItems ->
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val singleRow = (extras.size <= 5) && (maxWidth >= 310.dp)
+                            if (singleRow) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    rowItems.forEach { (k, v) ->
+                                    extras.forEach { (k, v) ->
                                         Column(
                                             modifier = Modifier.weight(1f),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
                                             Text(
                                                 text = k,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                                 color = secondaryContentColor,
                                                 maxLines = 1,
+                                                softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
                                                 text = v,
-                                                style = MaterialTheme.typography.titleSmall,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                                                 fontWeight = FontWeight.Medium,
                                                 color = contentColor,
                                                 maxLines = 1,
+                                                softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                        }
+                                    }
+                                }
+                            } else {
+                                val columnsPerRow = when {
+                                    extras.size <= 3 -> extras.size.coerceAtLeast(1)
+                                    extras.size == 4 -> 2
+                                    else -> 3
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    extras.chunked(columnsPerRow).forEach { rowItems ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceEvenly,
+                                        ) {
+                                            rowItems.forEach { (k, v) ->
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                ) {
+                                                    Text(
+                                                        text = k,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = secondaryContentColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = v,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = contentColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -653,14 +687,29 @@ fun AirQualityCard(
                 )
             }
 
-            // Pollutant breakdown chips (µg/m³)
+            // Pollutant breakdown chips (µg/m³) — dynamically follow the selected hour on the chart
+            val hourlyPollutantsByEpoch = remember(airQuality.hourlyPollutants) {
+                airQuality.hourlyPollutants.associateBy { it.epochSec }
+            }
+            val activePollutants = if ((selectedPoint != null) && (clampedIndex > 0)) {
+                hourlyPollutantsByEpoch[selectedPoint.epochSec]
+            } else {
+                null
+            }
+            val dispPm25 = if (activePollutants != null) activePollutants.pm25 else airQuality.pm25
+            val dispPm10 = if (activePollutants != null) activePollutants.pm10 else airQuality.pm10
+            val dispOzone = if (activePollutants != null) activePollutants.ozone else airQuality.ozone
+            val dispNo2 = if (activePollutants != null) activePollutants.nitrogenDioxide else airQuality.nitrogenDioxide
+            val dispSo2 = if (activePollutants != null) activePollutants.sulphurDioxide else airQuality.sulphurDioxide
+            val dispCo = if (activePollutants != null) activePollutants.carbonMonoxide else airQuality.carbonMonoxide
+
             val pollutants = listOfNotNull(
-                airQuality.pm25?.let { "PM2.5" to String.format(locale, "%.1f", it) },
-                airQuality.pm10?.let { "PM10" to String.format(locale, "%.1f", it) },
-                airQuality.ozone?.let { "O₃" to String.format(locale, "%.0f", it) },
-                airQuality.nitrogenDioxide?.let { "NO₂" to String.format(locale, "%.0f", it) },
-                airQuality.sulphurDioxide?.let { "SO₂" to String.format(locale, "%.0f", it) },
-                airQuality.carbonMonoxide?.let { "CO" to String.format(locale, "%.0f", it) },
+                dispPm25?.let { "PM2.5" to String.format(locale, "%.1f", it) },
+                dispPm10?.let { "PM10" to String.format(locale, "%.1f", it) },
+                dispOzone?.let { "O₃" to String.format(locale, "%.0f", it) },
+                dispNo2?.let { "NO₂" to String.format(locale, "%.0f", it) },
+                dispSo2?.let { "SO₂" to String.format(locale, "%.0f", it) },
+                dispCo?.let { "CO" to String.format(locale, "%.0f", it) },
             )
             if (pollutants.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
@@ -1130,13 +1179,13 @@ fun SunMoonCard(
         )
     }
 
-    // Dynamic positive Y ceiling + clean degree ticks matching the user's astronomical chart
-    val (yMaxDeg, positiveTicks) = remember(peakAltDeg) {
+    // Dynamic positive Y ceiling for the elevation curve (no Y-axis text labels)
+    val yMaxDeg = remember(peakAltDeg) {
         when {
-            peakAltDeg > 54f -> 72f to listOf(60f, 30f)
-            peakAltDeg > 34f -> 56f to listOf(45f, 20f)
-            peakAltDeg > 20f -> 36f to listOf(30f, 15f)
-            else -> 24f to listOf(20f, 10f)
+            peakAltDeg > 54f -> 72f
+            peakAltDeg > 34f -> 56f
+            peakAltDeg > 20f -> 36f
+            else -> 24f
         }
     }
 
@@ -1164,14 +1213,14 @@ fun SunMoonCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Detailed 24-hour Solar Elevation Chart with degree ticks, atmospheric phase bands,
-            // color-graded elevation curve, horizon/twilight dashed lines, and proportional phase bar.
+            // Detailed 24-hour Solar Elevation Chart with atmospheric phase bands,
+            // color-graded elevation curve, horizon/twilight reference lines, and proportional phase bar.
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(152.dp),
             ) {
-                val plotLeft = 28.dp.toPx()
+                val plotLeft = 4.dp.toPx()
                 val plotRight = size.width - 4.dp.toPx()
                 val plotW = (plotRight - plotLeft).coerceAtLeast(1f)
                 val padTop = 10.dp.toPx()
@@ -1202,22 +1251,9 @@ fun SunMoonCard(
                     )
                 }
 
-                // 2. Subtle Y-axis spine + horizontal altitude ticks (positive, 0° horizon, -6°, -12°, -18°)
-                drawLine(
-                    color = contentColor.copy(alpha = 0.22f),
-                    start = Offset(plotLeft, padTop),
-                    end = Offset(plotLeft, axisBottomY),
-                    strokeWidth = 1.2f,
-                )
-
-                val tickLabelStyle = TextStyle(
-                    color = secondaryContentColor.copy(alpha = 0.85f),
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                // 2. Subtle horizontal horizon (0°) and twilight (-6°, -12°, -18°) reference lines
                 val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-
-                fun drawAltitudeTick(deg: Float, dashed: Boolean, strong: Boolean = false) {
+                fun drawAltitudeGuide(deg: Float, dashed: Boolean, strong: Boolean = false) {
                     val y = yAtDeg(deg)
                     drawLine(
                         color = contentColor.copy(alpha = if (strong) 0.42f else 0.16f),
@@ -1226,22 +1262,12 @@ fun SunMoonCard(
                         strokeWidth = if (strong) 1.8f else 1.1f,
                         pathEffect = if (dashed) dashEffect else null,
                     )
-                    val label = "${deg.roundToInt()}°"
-                    val measured = textMeasurer.measure(label, tickLabelStyle)
-                    drawText(
-                        measured,
-                        topLeft = Offset(
-                            (plotLeft - measured.size.width - 4.dp.toPx()).coerceAtLeast(0f),
-                            (y - measured.size.height * 0.5f).coerceIn(0f, (axisBottomY - measured.size.height).coerceAtLeast(0f)),
-                        ),
-                    )
                 }
 
-                positiveTicks.forEach { deg -> drawAltitudeTick(deg, dashed = false) }
-                drawAltitudeTick(0f, dashed = false, strong = true)
-                drawAltitudeTick(-6f, dashed = true)
-                drawAltitudeTick(-12f, dashed = true)
-                drawAltitudeTick(-18f, dashed = false)
+                drawAltitudeGuide(0f, dashed = false, strong = true)
+                drawAltitudeGuide(-6f, dashed = true)
+                drawAltitudeGuide(-12f, dashed = true)
+                drawAltitudeGuide(-18f, dashed = false)
 
                 // 3. Soft fill under the solar curve (warm golden above horizon, twilight blue below -6°)
                 val sampleCount = altitudeSamples.size - 1
@@ -1390,9 +1416,7 @@ fun SunMoonCard(
 
             // Compact inline legend explaining the phase colors and elevation thresholds
             FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 28.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {

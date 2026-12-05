@@ -256,6 +256,17 @@ data class DailyPoint(
 )
 
 @Serializable
+data class HourlyPollutantPoint(
+    val epochSec: Long,
+    val pm25: Double? = null,
+    val pm10: Double? = null,
+    val nitrogenDioxide: Double? = null,
+    val ozone: Double? = null,
+    val sulphurDioxide: Double? = null,
+    val carbonMonoxide: Double? = null,
+)
+
+@Serializable
 data class AirQualityData(
     val fetchedAtEpochSec: Long,
     val europeanAqi: Int? = null,
@@ -268,6 +279,7 @@ data class AirQualityData(
     val carbonMonoxide: Double? = null,
     val hourlyEuropeanAqi: List<TimestampValue> = emptyList(),
     val hourlyUsAqi: List<TimestampValue> = emptyList(),
+    val hourlyPollutants: List<HourlyPollutantPoint> = emptyList(),
     val sourceName: String = "Open-Meteo",
 )
 

@@ -24,18 +24,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vortessence.weather.R
 import com.vortessence.weather.core.model.AqiScale
@@ -49,7 +48,9 @@ import com.vortessence.weather.core.model.VisibilityUnit
 import com.vortessence.weather.core.model.WarningSourcePreference
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WindSpeedUnit
-import kotlin.math.roundToInt
+import kotlin.math.abs
+
+private val WEIGHT_STEPS = listOf(0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
 
 @Composable
 fun SettingsScreen(
@@ -91,49 +92,56 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Multi-Provider Ensemble & Weights
+            // 1. Multi-Provider Ensemble & Weights (condensed single-row list with inline weight pills)
             item(key = "providers") {
                 SettingsSectionCard(
                     title = "Weather Data Providers & Weights",
-                    subtitle = "Select one or multiple keyless open providers. Graphs show the weighted mean with a min–max variation band across enabled sources.",
+                    subtitle = "Regional sources only run inside their coverage area. Tap a weight pill to cycle (0.5×–3×).",
                 ) {
                     WeatherProviderId.entries.forEachIndexed { idx, provider ->
-                        if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         val enabled = activeWeights.containsKey(provider)
                         val weight = activeWeights[provider] ?: 1.0
                         val canDisable = (!enabled) || (activeWeights.size > 1)
 
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = provider.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = provider.regionHint,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = enabled,
-                                    enabled = canDisable,
-                                    onCheckedChange = { checked -> onToggleProvider(provider, checked) },
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = provider.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = provider.regionHint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
 
                             if (enabled && activeWeights.size > 1) {
-                                ProviderWeightSliderRow(
+                                CompactWeightPill(
                                     weight = weight,
-                                    onCommitWeight = { committed -> onSetProviderWeight(provider, committed) },
+                                    onClick = {
+                                        onSetProviderWeight(provider, nextWeightStep(weight))
+                                    },
                                 )
                             }
+
+                            Switch(
+                                checked = enabled,
+                                enabled = canDisable,
+                                onCheckedChange = { checked -> onToggleProvider(provider, checked) },
+                            )
                         }
                     }
                 }
@@ -172,12 +180,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Scientific Units
+            // 3. Units
             item(key = "units") {
-                SettingsSectionCard(
-                    title = "Scientific Units",
-                    subtitle = "Customize each physical unit independently.",
-                ) {
+                SettingsSectionCard(title = "Units") {
                     UnitChipGroup(
                         label = "Temperature",
                         options = TemperatureUnit.entries,
@@ -231,10 +236,7 @@ fun SettingsScreen(
 
             // 4. Performance, Motion & Background Refresh
             item(key = "performance") {
-                SettingsSectionCard(
-                    title = "Efficiency & Background Sync",
-                    subtitle = "Keep CPU, RAM, and battery usage minimal.",
-                ) {
+                SettingsSectionCard(title = "Efficiency & Background Sync") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -281,7 +283,7 @@ fun SettingsScreen(
 @Composable
 private fun SettingsSectionCard(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     content: @Composable () -> Unit,
 ) {
     Card(
@@ -293,12 +295,14 @@ private fun SettingsSectionCard(
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(modifier = Modifier.height(14.dp))
             content()
         }
@@ -306,42 +310,36 @@ private fun SettingsSectionCard(
 }
 
 @Composable
-private fun ProviderWeightSliderRow(
+private fun CompactWeightPill(
     weight: Double,
-    onCommitWeight: (Double) -> Unit,
+    onClick: () -> Unit,
 ) {
-    val sliderState = rememberSliderState(
-        value = weight.toFloat().coerceIn(0.5f, 3.0f),
-        steps = 4,
-        trackRange = 0.5f..3.0f,
-    )
-    LaunchedEffect(weight) {
-        val target = weight.toFloat().coerceIn(0.5f, 3.0f)
-        if (kotlin.math.abs(sliderState.value - target) > 0.01f) {
-            sliderState.value = target
-        }
+    val label = if (abs(weight - weight.toInt().toDouble()) < 0.05) {
+        "${weight.toInt()}×"
+    } else {
+        "${weight}×"
     }
-
-    val displayWeight = (sliderState.value * 2f).roundToInt() / 2.0
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.secondaryContainer,
     ) {
         Text(
-            text = "Weight: ${displayWeight}×",
+            text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
-        Slider(
-            state = sliderState,
-            onValueChange = { raw -> sliderState.value = raw },
-            onValueChangeFinished = {
-                val snapped = (sliderState.value * 2f).roundToInt() / 2.0
-                onCommitWeight(snapped)
-            },
-            modifier = Modifier.weight(1f),
-        )
+    }
+}
+
+private fun nextWeightStep(current: Double): Double {
+    val idx = WEIGHT_STEPS.indexOfFirst { abs(it - current) < 0.15 }
+    return if (idx >= 0) {
+        WEIGHT_STEPS[(idx + 1) % WEIGHT_STEPS.size]
+    } else {
+        WEIGHT_STEPS.firstOrNull { it > current } ?: WEIGHT_STEPS.first()
     }
 }
 

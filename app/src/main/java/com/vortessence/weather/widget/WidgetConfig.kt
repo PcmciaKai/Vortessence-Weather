@@ -22,15 +22,16 @@ enum class WidgetShapeStyle(val displayName: String) {
 }
 
 enum class WidgetBackgroundTheme(val displayName: String) {
-    DYNAMIC("Material You"),
+    DYNAMIC("Tinted"),
+    SURFACE("Solid"),
     WEATHER_TINTED("Weather Sky"),
-    LIGHT("Bright"),
+    LIGHT("Light"),
     DARK("Dark"),
     TRANSPARENT("Transparent");
 
     companion object {
         fun fromName(name: String?): WidgetBackgroundTheme =
-            entries.firstOrNull { it.name == name } ?: WEATHER_TINTED
+            entries.firstOrNull { it.name == name } ?: DYNAMIC
     }
 }
 
@@ -42,10 +43,10 @@ data class WidgetHourlySlot(
 data class WidgetDisplayState(
     val revision: Int = 0,
     val shape: WidgetShapeStyle = WidgetShapeStyle.COOKIE_9,
-    val theme: WidgetBackgroundTheme = WidgetBackgroundTheme.WEATHER_TINTED,
+    val theme: WidgetBackgroundTheme = WidgetBackgroundTheme.DYNAMIC,
     val configuredPlaceId: String = "",
     val placeName: String = "Weather",
-    val tempText: String = "--°",
+    val tempText: String = "--",
     val feelsText: String = "",
     val hiLoText: String = "",
     val condition: WeatherCondition = WeatherCondition.PARTLY_CLOUDY,
@@ -84,7 +85,7 @@ object WidgetPrefsKeys {
             theme = WidgetBackgroundTheme.fromName(prefs[THEME]),
             configuredPlaceId = prefs[CONFIGURED_PLACE_ID].orEmpty(),
             placeName = prefs[PLACE_NAME]?.ifBlank { "Weather" } ?: "Weather",
-            tempText = prefs[TEMP_TEXT]?.ifBlank { "--°" } ?: "--°",
+            tempText = prefs[TEMP_TEXT]?.ifBlank { "--" } ?: "--",
             feelsText = prefs[FEELS_TEXT].orEmpty(),
             hiLoText = prefs[HILO_TEXT].orEmpty(),
             condition = condition,

@@ -8,12 +8,13 @@ class UnitFormatterTest {
 
     @Test
     fun temperatureConversionsAndFormatting() {
-        assertEquals("0°", UnitFormatter.formatTemperature(0.0, TemperatureUnit.CELSIUS, locale = Locale.US))
-        assertEquals("0°", UnitFormatter.formatTemperature(-0.2, TemperatureUnit.CELSIUS, locale = Locale.US))
+        assertEquals("0°C", UnitFormatter.formatTemperature(0.0, TemperatureUnit.CELSIUS, locale = Locale.US))
+        assertEquals("0°C", UnitFormatter.formatTemperature(-0.2, TemperatureUnit.CELSIUS, locale = Locale.US))
+        assertEquals("0°", UnitFormatter.formatTemperature(0.0, TemperatureUnit.CELSIUS, includeUnit = false, locale = Locale.US))
         assertEquals("0.0°C", UnitFormatter.formatTemperature(-0.04, TemperatureUnit.CELSIUS, includeUnit = true, decimals = 1, locale = Locale.US))
-        assertEquals("32°F", UnitFormatter.formatTemperature(0.0, TemperatureUnit.FAHRENHEIT, includeUnit = true, locale = Locale.US))
-        assertEquals("212°F", UnitFormatter.formatTemperature(100.0, TemperatureUnit.FAHRENHEIT, includeUnit = true, locale = Locale.US))
-        assertEquals("273 K", UnitFormatter.formatTemperature(0.0, TemperatureUnit.KELVIN, includeUnit = true, locale = Locale.US))
+        assertEquals("32°F", UnitFormatter.formatTemperature(0.0, TemperatureUnit.FAHRENHEIT, locale = Locale.US))
+        assertEquals("212°F", UnitFormatter.formatTemperature(100.0, TemperatureUnit.FAHRENHEIT, locale = Locale.US))
+        assertEquals("273 K", UnitFormatter.formatTemperature(0.0, TemperatureUnit.KELVIN, locale = Locale.US))
         assertEquals("--", UnitFormatter.formatTemperature(Double.NaN, TemperatureUnit.CELSIUS, locale = Locale.US))
         assertEquals("--", UnitFormatter.formatTemperature(Double.POSITIVE_INFINITY, TemperatureUnit.CELSIUS, locale = Locale.US))
     }

@@ -18,7 +18,7 @@ object UnitFormatter {
     fun formatTemperature(
         celsius: Double,
         unit: TemperatureUnit,
-        includeUnit: Boolean = false,
+        includeUnit: Boolean = true,
         decimals: Int = 0,
         locale: Locale = Locale.getDefault(),
     ): String {

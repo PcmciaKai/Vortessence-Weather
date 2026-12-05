@@ -4,15 +4,15 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.os.Build
 import android.view.WindowManager
-import androidx.core.content.ContextCompat
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.createBitmap
 import androidx.graphics.shapes.CornerRounding
 import androidx.graphics.shapes.RoundedPolygon
@@ -29,7 +29,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Memory-safe procedural bitmap renderer for Material 3 Expressive widget shapes and vector weather glyphs.
+ * Memory-safe procedural bitmap renderer for borderless Material 3 Expressive widget shapes
+ * and vector weather glyphs.
  * Enforces Android 17 (API 37) RemoteViews bitmap memory cap (`6 * W * H`) while keeping total IPC
  * bitmap footprint under ~260 KB across all responsive sizes.
  */
@@ -40,9 +41,7 @@ object WidgetBitmapRenderer {
     private const val DISTINCT_WIDGET_BITMAPS = 2
 
     data class WidgetPalette(
-        val topColor: Int,
-        val bottomColor: Int,
-        val strokeColor: Int,
+        val containerColor: Int,
         val primaryTextColor: Int,
         val secondaryTextColor: Int,
         val isTransparent: Boolean = false,
@@ -89,117 +88,121 @@ object WidgetBitmapRenderer {
         isDay: Boolean,
         systemDark: Boolean = isSystemDarkMode(context),
     ): WidgetPalette = when (theme) {
+        WidgetBackgroundTheme.DYNAMIC -> resolveDynamicTintedPalette(context, systemDark)
+        WidgetBackgroundTheme.SURFACE -> resolveDynamicSolidPalette(context, systemDark)
+        WidgetBackgroundTheme.WEATHER_TINTED -> resolveWeatherTintedPalette(condition, isDay)
         WidgetBackgroundTheme.LIGHT -> WidgetPalette(
-            topColor = 0xFFF7FAFF.toInt(),
-            bottomColor = 0xFFE6EFFB.toInt(),
-            strokeColor = 0x22000000,
-            primaryTextColor = 0xFF141B24.toInt(),
-            secondaryTextColor = 0xFF4B596A.toInt(),
+            containerColor = 0xFFF3F6FC.toInt(),
+            primaryTextColor = 0xFF191C20.toInt(),
+            secondaryTextColor = 0xFF44474E.toInt(),
         )
-
         WidgetBackgroundTheme.DARK -> WidgetPalette(
-            topColor = 0xFF1A222E.toInt(),
-            bottomColor = 0xFF111720.toInt(),
-            strokeColor = 0x26FFFFFF,
-            primaryTextColor = 0xFFF2F6FF.toInt(),
-            secondaryTextColor = 0xFFB6C4D8.toInt(),
+            containerColor = 0xFF1E2329.toInt(),
+            primaryTextColor = 0xFFE3E8EE.toInt(),
+            secondaryTextColor = 0xFFC4C7CF.toInt(),
         )
-
         WidgetBackgroundTheme.TRANSPARENT -> WidgetPalette(
-            topColor = if (systemDark) 0x72121822 else 0x78FFFFFF,
-            bottomColor = if (systemDark) 0x5E121822 else 0x64EEF3FA,
-            strokeColor = if (systemDark) 0x44FFFFFF else 0x38141B24,
-            primaryTextColor = (if (systemDark) 0xFFFFFFFF else 0xFF101823).toInt(),
-            secondaryTextColor = (if (systemDark) 0xFFE4ECF7 else 0xFF2E3C4F).toInt(),
+            containerColor = 0x00000000,
+            primaryTextColor = (if (systemDark) 0xFFFFFFFF else 0xFF141B24).toInt(),
+            secondaryTextColor = (if (systemDark) 0xFFE2EAF5 else 0xFF334154).toInt(),
             isTransparent = true,
         )
-
-        WidgetBackgroundTheme.DYNAMIC -> resolveDynamicPalette(context, systemDark)
-
-        WidgetBackgroundTheme.WEATHER_TINTED -> resolveWeatherTintedPalette(condition, isDay)
     }
 
-    private fun resolveDynamicPalette(context: Context, systemDark: Boolean): WidgetPalette {
+    /**
+     * Soft Material You tinted surface matching Calendula's `WidgetBackground.TINTED`
+     * (`secondaryContainer` fill + `onSecondaryContainer` text).
+     */
+    private fun resolveDynamicTintedPalette(context: Context, systemDark: Boolean): WidgetPalette {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val topRes = if (systemDark) android.R.color.system_accent1_800 else android.R.color.system_accent1_100
-            val bottomRes = if (systemDark) android.R.color.system_accent2_900 else android.R.color.system_accent2_100
-            val textPrimaryRes = if (systemDark) android.R.color.system_accent1_50 else android.R.color.system_accent1_900
-            val textSecondaryRes = if (systemDark) android.R.color.system_accent2_200 else android.R.color.system_accent2_700
-            val top = runCatching { ContextCompat.getColor(context, topRes) }.getOrNull()
-            val bottom = runCatching { ContextCompat.getColor(context, bottomRes) }.getOrNull()
-            val primary = runCatching { ContextCompat.getColor(context, textPrimaryRes) }.getOrNull()
-            val secondary = runCatching { ContextCompat.getColor(context, textSecondaryRes) }.getOrNull()
-            if ((top != null) && (bottom != null) && (primary != null) && (secondary != null)) {
+            val scheme = runCatching {
+                if (systemDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }.getOrNull()
+            if (scheme != null) {
                 return WidgetPalette(
-                    topColor = top,
-                    bottomColor = bottom,
-                    strokeColor = if (systemDark) 0x28FFFFFF else 0x1E000000,
-                    primaryTextColor = primary,
-                    secondaryTextColor = secondary,
+                    containerColor = scheme.secondaryContainer.toArgb(),
+                    primaryTextColor = scheme.onSecondaryContainer.toArgb(),
+                    secondaryTextColor = scheme.onSecondaryContainer.copy(alpha = 0.78f).toArgb(),
                 )
             }
         }
         return if (systemDark) {
             WidgetPalette(
-                topColor = 0xFF1F3552.toInt(),
-                bottomColor = 0xFF15243A.toInt(),
-                strokeColor = 0x28FFFFFF,
-                primaryTextColor = 0xFFEAF2FF.toInt(),
-                secondaryTextColor = 0xFFB7CDE8.toInt(),
+                containerColor = 0xFF33495E.toInt(),
+                primaryTextColor = 0xFFD4E6FA.toInt(),
+                secondaryTextColor = 0xFFB0C8E2.toInt(),
             )
         } else {
             WidgetPalette(
-                topColor = 0xFFD9EAFF.toInt(),
-                bottomColor = 0xFFC5DEFB.toInt(),
-                strokeColor = 0x1A000000,
-                primaryTextColor = 0xFF0E233F.toInt(),
-                secondaryTextColor = 0xFF3A5476.toInt(),
+                containerColor = 0xFFD6E4F7.toInt(),
+                primaryTextColor = 0xFF102033.toInt(),
+                secondaryTextColor = 0xFF354B63.toInt(),
+            )
+        }
+    }
+
+    /**
+     * Clean Material You neutral widget surface matching Calendula's `WidgetBackground.SOLID`
+     * (`surfaceContainer` fill + `onSurface` / `onSurfaceVariant` text).
+     */
+    private fun resolveDynamicSolidPalette(context: Context, systemDark: Boolean): WidgetPalette {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val scheme = runCatching {
+                if (systemDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }.getOrNull()
+            if (scheme != null) {
+                return WidgetPalette(
+                    containerColor = scheme.surfaceContainer.toArgb(),
+                    primaryTextColor = scheme.onSurface.toArgb(),
+                    secondaryTextColor = scheme.onSurfaceVariant.toArgb(),
+                )
+            }
+        }
+        return if (systemDark) {
+            WidgetPalette(
+                containerColor = 0xFF1D2024.toInt(),
+                primaryTextColor = 0xFFE2E2E6.toInt(),
+                secondaryTextColor = 0xFFC4C6D0.toInt(),
+            )
+        } else {
+            WidgetPalette(
+                containerColor = 0xFFEDF1F8.toInt(),
+                primaryTextColor = 0xFF1A1C1E.toInt(),
+                secondaryTextColor = 0xFF44474E.toInt(),
             )
         }
     }
 
     private fun resolveWeatherTintedPalette(condition: WeatherCondition, isDay: Boolean): WidgetPalette = when {
         !isDay -> WidgetPalette(
-            topColor = 0xFF142442.toInt(),
-            bottomColor = 0xFF0C1526.toInt(),
-            strokeColor = 0x24FFFFFF,
-            primaryTextColor = 0xFFF3F7FF.toInt(),
-            secondaryTextColor = 0xFFBDD0EE.toInt(),
+            containerColor = 0xFF1B2B45.toInt(),
+            primaryTextColor = 0xFFF2F6FF.toInt(),
+            secondaryTextColor = 0xFFC1D2EC.toInt(),
         )
         condition in setOf(WeatherCondition.CLEAR, WeatherCondition.MAINLY_CLEAR) -> WidgetPalette(
-            topColor = 0xFF2170C7.toInt(),
-            bottomColor = 0xFF539BE6.toInt(),
-            strokeColor = 0x28FFFFFF,
+            containerColor = 0xFF2B76C9.toInt(),
             primaryTextColor = 0xFFFFFFFF.toInt(),
-            secondaryTextColor = 0xFFE7F2FF.toInt(),
+            secondaryTextColor = 0xFFE5F1FF.toInt(),
         )
         condition == WeatherCondition.PARTLY_CLOUDY -> WidgetPalette(
-            topColor = 0xFF2F6EAA.toInt(),
-            bottomColor = 0xFF6097CA.toInt(),
-            strokeColor = 0x26FFFFFF,
+            containerColor = 0xFF3976B0.toInt(),
             primaryTextColor = 0xFFFFFFFF.toInt(),
-            secondaryTextColor = 0xFFE6F0FA.toInt(),
+            secondaryTextColor = 0xFFE4EFFA.toInt(),
         )
         condition in setOf(WeatherCondition.OVERCAST, WeatherCondition.FOG, WeatherCondition.DEPOSITING_RIME_FOG) -> WidgetPalette(
-            topColor = 0xFF4D5E72.toInt(),
-            bottomColor = 0xFF6E8094.toInt(),
-            strokeColor = 0x26FFFFFF,
+            containerColor = 0xFF56687C.toInt(),
             primaryTextColor = 0xFFFFFFFF.toInt(),
-            secondaryTextColor = 0xFFE6ECF2.toInt(),
+            secondaryTextColor = 0xFFE5ECF2.toInt(),
         )
         condition in setOf(WeatherCondition.THUNDERSTORM, WeatherCondition.THUNDERSTORM_WITH_HAIL) -> WidgetPalette(
-            topColor = 0xFF212D45.toInt(),
-            bottomColor = 0xFF394866.toInt(),
-            strokeColor = 0x28FFFFFF,
-            primaryTextColor = 0xFFF6F8FF.toInt(),
+            containerColor = 0xFF2A3854.toInt(),
+            primaryTextColor = 0xFFF5F8FF.toInt(),
             secondaryTextColor = 0xFFD0DAEE.toInt(),
         )
         else -> WidgetPalette(
-            topColor = 0xFF2E4968.toInt(),
-            bottomColor = 0xFF49688A.toInt(),
-            strokeColor = 0x26FFFFFF,
+            containerColor = 0xFF355373.toInt(),
             primaryTextColor = 0xFFFFFFFF.toInt(),
-            secondaryTextColor = 0xFFE0ECF8.toInt(),
+            secondaryTextColor = 0xFFDFECF8.toInt(),
         )
     }
 
@@ -243,7 +246,7 @@ object WidgetBitmapRenderer {
     }.normalized()
 
     /**
-     * Renders the configured expressive shape background to a compact ARGB_8888 [Bitmap]
+     * Renders the configured borderless expressive shape background to a compact ARGB_8888 [Bitmap]
      * bounded by the Android 17 RemoteViews memory cap.
      */
     fun renderShapeBackgroundBitmap(
@@ -257,9 +260,10 @@ object WidgetBitmapRenderer {
             distinctImageCount = DISTINCT_WIDGET_BITMAPS,
         )
         val bitmap = createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+        if (palette.isTransparent) return bitmap
 
-        val inset = side * 0.025f
+        val canvas = Canvas(bitmap)
+        val inset = side * 0.015f
         val drawSpan = side - (inset * 2f)
         val path = buildExpressivePolygon(shape).toPath()
         val matrix = Matrix().apply {
@@ -270,24 +274,9 @@ object WidgetBitmapRenderer {
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            shader = LinearGradient(
-                0f,
-                inset,
-                0f,
-                side - inset,
-                palette.topColor,
-                palette.bottomColor,
-                Shader.TileMode.CLAMP,
-            )
+            color = palette.containerColor
         }
         canvas.drawPath(path, fillPaint)
-
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = (side * 0.015f).coerceAtLeast(2f)
-            color = palette.strokeColor
-        }
-        canvas.drawPath(path, strokePaint)
 
         return bitmap
     }

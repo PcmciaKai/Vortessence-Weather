@@ -78,9 +78,21 @@ data class UserSettings(
         }
 
     companion object {
+        /**
+         * Independent open forecast models enabled by default.
+         * Regional providers (Bright Sky DWD, NOAA/NWS) are automatically filtered by
+         * geographic coverage in [com.vortessence.weather.data.WeatherRepository], and
+         * [WeatherProviderId.OPEN_METEO_AUTO] is left off by default so it does not
+         * double-count the explicit models above.
+         */
         val DEFAULT_PROVIDER_WEIGHTS: Map<WeatherProviderId, Double> = linkedMapOf(
-            WeatherProviderId.OPEN_METEO_AUTO to 1.0,
+            WeatherProviderId.OPEN_METEO_DWD_ICON to 1.0,
+            WeatherProviderId.OPEN_METEO_ECMWF to 1.0,
+            WeatherProviderId.OPEN_METEO_GFS to 1.0,
+            WeatherProviderId.OPEN_METEO_METEOFRANCE to 1.0,
+            WeatherProviderId.BRIGHT_SKY_DWD to 1.0,
             WeatherProviderId.MET_NORWAY to 1.0,
+            WeatherProviderId.NOAA_NWS to 1.0,
         )
     }
 }

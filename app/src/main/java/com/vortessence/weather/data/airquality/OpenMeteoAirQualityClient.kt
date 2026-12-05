@@ -1,6 +1,7 @@
 package com.vortessence.weather.data.airquality
 
 import com.vortessence.weather.core.model.AirQualityData
+import com.vortessence.weather.core.model.HourlyPollutantPoint
 import com.vortessence.weather.core.model.PollenData
 import com.vortessence.weather.core.model.TimestampValue
 import com.vortessence.weather.core.model.WeatherPlace
@@ -24,7 +25,7 @@ class OpenMeteoAirQualityClient(
         val lon = String.format(Locale.US, "%.4f", place.longitude)
         val url = "$BASE_URL?latitude=$lat&longitude=$lon" +
             "&current=$CURRENT_FIELDS" +
-            "&hourly=european_aqi,us_aqi" +
+            "&hourly=$HOURLY_FIELDS" +
             "&timeformat=unixtime&timezone=auto&forecast_days=2"
         val body = networkClient.getString(url)
         val dto = networkClient.json.decodeFromString<OpenMeteoAqiResponseDto>(body)
@@ -36,6 +37,8 @@ class OpenMeteoAirQualityClient(
         private const val CURRENT_FIELDS =
             "european_aqi,us_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone," +
                 "alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
+        private const val HOURLY_FIELDS =
+            "european_aqi,us_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone"
 
         internal fun mapResponse(
             dto: OpenMeteoAqiResponseDto,
@@ -64,6 +67,37 @@ class OpenMeteoAirQualityClient(
                     }
                 }
             }
+            val hourlyPollutants = buildList {
+                val h = dto.hourly ?: return@buildList
+                val times = h.time.orEmpty()
+                val pm25List = h.pm25.orEmpty()
+                val pm10List = h.pm10.orEmpty()
+                val no2List = h.nitrogenDioxide.orEmpty()
+                val o3List = h.ozone.orEmpty()
+                val so2List = h.sulphurDioxide.orEmpty()
+                val coList = h.carbonMonoxide.orEmpty()
+                for (i in times.indices) {
+                    val pm25 = pm25List.getOrNull(i)?.takeIf { it.isFinite() }
+                    val pm10 = pm10List.getOrNull(i)?.takeIf { it.isFinite() }
+                    val no2 = no2List.getOrNull(i)?.takeIf { it.isFinite() }
+                    val o3 = o3List.getOrNull(i)?.takeIf { it.isFinite() }
+                    val so2 = so2List.getOrNull(i)?.takeIf { it.isFinite() }
+                    val co = coList.getOrNull(i)?.takeIf { it.isFinite() }
+                    if ((pm25 != null) || (pm10 != null) || (no2 != null) || (o3 != null) || (so2 != null) || (co != null)) {
+                        add(
+                            HourlyPollutantPoint(
+                                epochSec = times[i],
+                                pm25 = pm25,
+                                pm10 = pm10,
+                                nitrogenDioxide = no2,
+                                ozone = o3,
+                                sulphurDioxide = so2,
+                                carbonMonoxide = co,
+                            ),
+                        )
+                    }
+                }
+            }
 
             val aqi = if (c != null && (c.europeanAqi != null || c.usAqi != null || c.pm25 != null || c.pm10 != null)) {
                 AirQualityData(
@@ -78,6 +112,7 @@ class OpenMeteoAirQualityClient(
                     carbonMonoxide = c.carbonMonoxide,
                     hourlyEuropeanAqi = hourlyEuAqi,
                     hourlyUsAqi = hourlyUsAqi,
+                    hourlyPollutants = hourlyPollutants,
                     sourceName = "Open-Meteo",
                 )
             } else {
@@ -132,4 +167,10 @@ internal data class OpenMeteoAqiHourlyDto(
     val time: List<Long>? = null,
     @SerialName("european_aqi") val europeanAqi: List<Double?>? = null,
     @SerialName("us_aqi") val usAqi: List<Double?>? = null,
+    @SerialName("pm10") val pm10: List<Double?>? = null,
+    @SerialName("pm2_5") val pm25: List<Double?>? = null,
+    @SerialName("carbon_monoxide") val carbonMonoxide: List<Double?>? = null,
+    @SerialName("nitrogen_dioxide") val nitrogenDioxide: List<Double?>? = null,
+    @SerialName("sulphur_dioxide") val sulphurDioxide: List<Double?>? = null,
+    val ozone: List<Double?>? = null,
 )

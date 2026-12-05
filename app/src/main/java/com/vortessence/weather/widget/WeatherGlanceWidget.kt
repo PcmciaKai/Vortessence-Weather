@@ -129,12 +129,16 @@ class WeatherGlanceWidget : GlanceAppWidget() {
             val palette = if (systemDark) nightPalette else dayPalette
 
             val renderKey = "${state.shape.name}|${state.theme.name}|${state.condition.name}|${state.isDay}|$systemDark"
-            if ((renderKey != cachedRenderKey) || (cachedShapeBitmap == null) || (cachedGlyphBitmap == null)) {
-                cachedShapeBitmap = WidgetBitmapRenderer.renderShapeBackgroundBitmap(
-                    context = context,
-                    shape = state.shape,
-                    palette = palette,
-                )
+            if ((renderKey != cachedRenderKey) || (cachedGlyphBitmap == null) || ((!palette.isTransparent) && (cachedShapeBitmap == null))) {
+                cachedShapeBitmap = if (palette.isTransparent) {
+                    null
+                } else {
+                    WidgetBitmapRenderer.renderShapeBackgroundBitmap(
+                        context = context,
+                        shape = state.shape,
+                        palette = palette,
+                    )
+                }
                 cachedGlyphBitmap = WidgetBitmapRenderer.renderWeatherGlyphBitmap(
                     context = context,
                     condition = state.condition,
@@ -154,8 +158,8 @@ class WeatherGlanceWidget : GlanceAppWidget() {
                 night = Color(nightPalette.secondaryTextColor),
             )
             val containerBgColor = DayNightColorProvider(
-                day = Color(dayPalette.topColor),
-                night = Color(nightPalette.topColor),
+                day = Color(dayPalette.containerColor),
+                night = Color(nightPalette.containerColor),
             )
             val size = LocalSize.current
 
@@ -169,7 +173,7 @@ class WeatherGlanceWidget : GlanceAppWidget() {
                     .clickable(actionStartActivity<MainActivity>()),
                 contentAlignment = Alignment.Center,
             ) {
-                // For compact/square widgets render the Material 3 Expressive polygon bitmap;
+                // For compact/square widgets render the borderless Material 3 Expressive polygon bitmap;
                 // for wide rectangular banners use a clean expressive rounded container so the shape never distorts.
                 if ((shapeBitmap != null) && ((!isWide) || isTall) && (!isExtraWide)) {
                     Image(
@@ -181,10 +185,14 @@ class WeatherGlanceWidget : GlanceAppWidget() {
                 }
 
                 val containerModifier = if ((isWide && (!isTall)) || isExtraWide) {
-                    GlanceModifier
+                    val base = GlanceModifier
                         .fillMaxSize()
-                        .cornerRadius(24.dp)
-                        .background(containerBgColor)
+                        .cornerRadius(28.dp)
+                    if (palette.isTransparent) {
+                        base.background(Color.Transparent)
+                    } else {
+                        base.background(containerBgColor)
+                    }
                 } else {
                     GlanceModifier.fillMaxSize()
                 }
@@ -278,7 +286,7 @@ private fun Compact1x1Layout(
             text = state.tempText,
             style = TextStyle(
                 color = primaryColor,
-                fontSize = 17.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             ),
             maxLines = 1,
