@@ -94,7 +94,7 @@ class RefreshWeatherWidgetAction : ActionCallback {
  * - Uses [SizeMode.Exact] so every grid proportion (1×1, 2×1 pill, 3×1 pill, 2×2 shape, 4×2 card)
  *   sizes its content generously for the launcher's actual slot bounds.
  * - Expressive shapes always preserve uniform 1:1 proportions (`ContentScale.Fit`) and scale
- *   equally in X and Y via the user's `sizePercent` slider (`75%..115%`).
+ *   equally in X and Y via the user's `sizePercent` slider (`50%..125%`).
  */
 class WeatherGlanceWidget : GlanceAppWidget() {
 
@@ -274,13 +274,15 @@ private fun Compact1x1Layout(
     shapeDiameterDp: Dp,
 ) {
     val safeFracs = WidgetBitmapRenderer.shapeSafeContentBoxFractions(state.shape)
-    val safeW = (shapeDiameterDp.value * safeFracs.first).coerceAtLeast(26f)
-    val safeH = (shapeDiameterDp.value * safeFracs.second).coerceAtLeast(26f)
+    val safeW = (shapeDiameterDp.value * safeFracs.first).coerceAtLeast(24f)
+    val safeH = (shapeDiameterDp.value * safeFracs.second).coerceAtLeast(24f)
     val safeMin = minOf(safeW, safeH)
     val showPlaceName = (safeMin >= 64f) && state.placeName.isNotBlank() && state.hasData
 
-    val iconSize = (safeMin * (if (showPlaceName) 0.34f else 0.40f)).coerceIn(13f, 30f).dp
-    val tempSp = (safeMin * (if (showPlaceName) 0.22f else 0.26f)).coerceIn(10.5f, 20f).sp
+    // Scale icon + temperature strictly within safeH (accounting for ~1.35× font line height)
+    // so text never clips vertically even on a 1×1 Clover/Pill scaled down to 50%.
+    val iconSize = (safeMin * (if (showPlaceName) 0.34f else 0.38f)).coerceIn(9.5f, 30f).dp
+    val tempSp = (safeMin * (if (showPlaceName) 0.22f else 0.25f)).coerceIn(8.5f, 20f).sp
 
     Box(
         modifier = GlanceModifier.size(width = safeW.dp, height = safeH.dp),
@@ -289,7 +291,7 @@ private fun Compact1x1Layout(
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .padding(horizontal = 2.dp, vertical = 2.dp),
+                .padding(horizontal = 1.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalAlignment = Alignment.CenterVertically,
         ) {

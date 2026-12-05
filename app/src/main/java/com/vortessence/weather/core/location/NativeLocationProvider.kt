@@ -81,7 +81,7 @@ class NativeLocationProvider(context: Context) {
     private fun findRecentLastKnownLocation(manager: LocationManager): Location? {
         val nowElapsedNanos = SystemClock.elapsedRealtimeNanos()
         val nowWallMs = System.currentTimeMillis()
-        val providers = preferredProviders(manager)
+        val providers = preferredProviders(manager, includePassive = true)
         var best: Location? = null
         var bestAgeMs = Long.MAX_VALUE
         for (provider in providers) {
@@ -101,42 +101,49 @@ class NativeLocationProvider(context: Context) {
 
     @SuppressLint("MissingPermission")
     private suspend fun requestFreshLocation(manager: LocationManager): Location? {
-        val providers = preferredProviders(manager)
-        for (provider in providers) {
-            val location = withTimeoutOrNull(LOCATION_TIMEOUT) {
-                suspendCancellableCoroutine { continuation ->
-                    val signal = CancellationSignal()
-                    continuation.invokeOnCancellation { signal.cancel() }
-                    try {
-                        manager.getCurrentLocation(
-                            provider,
-                            signal,
-                            Dispatchers.IO.asExecutor(),
-                        ) { loc ->
-                            if (continuation.isActive) {
-                                continuation.resume(loc)
+        // Exclude PASSIVE_PROVIDER from active fresh fixes (it does not request a fix and can stall
+        // until timeout) and bound total wait so pull-to-refresh never hangs indoors.
+        val providers = preferredProviders(manager, includePassive = false)
+        if (providers.isEmpty()) return null
+        return withTimeoutOrNull(TOTAL_FRESH_LOCATION_TIMEOUT) {
+            for (provider in providers) {
+                val location = withTimeoutOrNull(PER_PROVIDER_LOCATION_TIMEOUT) {
+                    suspendCancellableCoroutine { continuation ->
+                        val signal = CancellationSignal()
+                        continuation.invokeOnCancellation { signal.cancel() }
+                        try {
+                            manager.getCurrentLocation(
+                                provider,
+                                signal,
+                                Dispatchers.IO.asExecutor(),
+                            ) { loc ->
+                                if (continuation.isActive) {
+                                    continuation.resume(loc)
+                                }
                             }
-                        }
-                    } catch (_: Exception) {
-                        if (continuation.isActive) {
-                            continuation.resume(null)
+                        } catch (_: Exception) {
+                            if (continuation.isActive) {
+                                continuation.resume(null)
+                            }
                         }
                     }
                 }
+                if (location != null) return@withTimeoutOrNull location
             }
-            if (location != null) return location
+            null
         }
-        return null
     }
 
-    private fun preferredProviders(manager: LocationManager): List<String> {
+    private fun preferredProviders(manager: LocationManager, includePassive: Boolean): List<String> {
         val candidates = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)
             }
             add(LocationManager.NETWORK_PROVIDER)
             add(LocationManager.GPS_PROVIDER)
-            add(LocationManager.PASSIVE_PROVIDER)
+            if (includePassive) {
+                add(LocationManager.PASSIVE_PROVIDER)
+            }
         }
         return candidates.filter { provider ->
             runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
@@ -187,7 +194,8 @@ class NativeLocationProvider(context: Context) {
 
     companion object {
         private const val MAX_LAST_KNOWN_AGE_MS = 20L * 60L * 1000L // 20 minutes
-        private val LOCATION_TIMEOUT = 10.seconds
+        private val PER_PROVIDER_LOCATION_TIMEOUT = 4.seconds
+        private val TOTAL_FRESH_LOCATION_TIMEOUT = 7.seconds
         private val GEOCODER_TIMEOUT = 4.seconds
     }
 }

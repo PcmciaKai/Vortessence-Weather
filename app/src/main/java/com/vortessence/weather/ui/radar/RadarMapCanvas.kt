@@ -250,6 +250,7 @@ fun RadarMapCanvas(
         for (tile in visibleTiles) {
             val labelUrl = RainViewerRadarClient.labelsTileUrl(tile.z, tile.x, tile.y, darkBasemap)
             val labelBitmap = tileCache.getCached(labelUrl, TileLayer.LABELS) ?: continue
+            if (tileCache.isEmptyTile(labelBitmap)) continue
             val leftPx = tile.screenLeft.roundToInt()
             val topPx = tile.screenTop.roundToInt()
             val sizePx = ceil(tile.drawSize).toInt() + 1

@@ -33,6 +33,7 @@ import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
+import kotlinx.coroutines.CancellationException
 
 /**
  * Compact static (non-moving) rain radar card displayed on the home screen.
@@ -51,12 +52,22 @@ fun RadarPreviewCard(
     contentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    refreshKey: Long = 0L,
 ) {
     var timeline by remember(radarClient) { mutableStateOf(radarClient?.peekCachedTimeline()) }
 
-    LaunchedEffect(radarClient) {
-        if ((radarClient != null) && (timeline == null)) {
-            timeline = runCatching { radarClient.getTimeline(forceRefresh = false) }.getOrNull()
+    LaunchedEffect(radarClient, refreshKey) {
+        if (radarClient != null) {
+            val loaded = try {
+                radarClient.getTimeline(forceRefresh = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (loaded != null) {
+                timeline = loaded
+            }
         }
     }
 

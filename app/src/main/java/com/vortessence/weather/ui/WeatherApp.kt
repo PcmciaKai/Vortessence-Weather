@@ -1,6 +1,8 @@
 package com.vortessence.weather.ui
 
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,42 +55,51 @@ fun WeatherApp(container: AppContainer) {
                 if (reducedMotion) {
                     fadeIn(tween(NAV_REDUCED_MS)) togetherWith fadeOut(tween(NAV_REDUCED_MS))
                 } else {
-                    (slideInHorizontally(
-                        initialOffsetX = { it / 4 },
-                        animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
-                    ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing))) togetherWith
-                        (slideOutHorizontally(
+                    ContentTransform(
+                        targetContentEnter = slideInHorizontally(
+                            initialOffsetX = { it / 4 },
+                            animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
+                        ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing)),
+                        initialContentExit = slideOutHorizontally(
                             targetOffsetX = { -it / 10 },
                             animationSpec = tween(NAV_EXIT_MS, easing = FastOutSlowInEasing),
-                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)))
+                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)),
+                        targetContentZIndex = 1f,
+                    )
                 }
             },
             popTransitionSpec = {
                 if (reducedMotion) {
                     fadeIn(tween(NAV_REDUCED_MS)) togetherWith fadeOut(tween(NAV_REDUCED_MS))
                 } else {
-                    (slideInHorizontally(
-                        initialOffsetX = { -it / 10 },
-                        animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
-                    ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing))) togetherWith
-                        (slideOutHorizontally(
+                    ContentTransform(
+                        targetContentEnter = slideInHorizontally(
+                            initialOffsetX = { -it / 10 },
+                            animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
+                        ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing)),
+                        initialContentExit = slideOutHorizontally(
                             targetOffsetX = { it / 3 },
                             animationSpec = tween(NAV_EXIT_MS, easing = FastOutSlowInEasing),
-                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)))
+                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)),
+                        targetContentZIndex = -1f,
+                    )
                 }
             },
             predictivePopTransitionSpec = {
                 if (reducedMotion) {
                     fadeIn(tween(NAV_REDUCED_MS)) togetherWith fadeOut(tween(NAV_REDUCED_MS))
                 } else {
-                    (slideInHorizontally(
-                        initialOffsetX = { -it / 10 },
-                        animationSpec = tween(NAV_ENTER_MS, easing = FastOutSlowInEasing),
-                    ) + fadeIn(tween(NAV_ENTER_MS, easing = FastOutSlowInEasing))) togetherWith
-                        (slideOutHorizontally(
+                    ContentTransform(
+                        targetContentEnter = slideInHorizontally(
+                            initialOffsetX = { -it / 10 },
+                            animationSpec = tween(NAV_ENTER_MS, easing = LinearEasing),
+                        ) + fadeIn(tween(NAV_ENTER_MS, easing = LinearEasing)),
+                        initialContentExit = slideOutHorizontally(
                             targetOffsetX = { it / 3 },
-                            animationSpec = tween(NAV_EXIT_MS, easing = FastOutSlowInEasing),
-                        ) + fadeOut(tween(NAV_EXIT_MS, easing = FastOutSlowInEasing)))
+                            animationSpec = tween(NAV_EXIT_MS, easing = LinearEasing),
+                        ) + fadeOut(tween(NAV_EXIT_MS, easing = LinearEasing)),
+                        targetContentZIndex = -1f,
+                    )
                 }
             },
             entryProvider = entryProvider {
@@ -141,12 +152,16 @@ fun WeatherApp(container: AppContainer) {
                         onSearchQueryChange = viewModel::updateSearchQuery,
                         onPreviewPlace = { place ->
                             viewModel.openTemporaryPreview(place)
-                            if (backStack.size > 1) backStack.removeLastOrNull()
+                            if (backStack.lastOrNull() == LocationsRoute && backStack.size > 1) {
+                                backStack.removeLastOrNull()
+                            }
                         },
                         onSavePlace = viewModel::savePlace,
                         onSetFixedPrimary = { place ->
                             viewModel.setFixedPrimaryPlace(place)
-                            if (backStack.size > 1) backStack.removeLastOrNull()
+                            if (backStack.lastOrNull() == LocationsRoute && backStack.size > 1) {
+                                backStack.removeLastOrNull()
+                            }
                         },
                         onDeletePlace = viewModel::deletePlace,
                         onSelectFixedMode = viewModel::setFixedLocationMode,

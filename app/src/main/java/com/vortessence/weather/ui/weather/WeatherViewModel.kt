@@ -84,6 +84,7 @@ class WeatherViewModel(
     val uiState: StateFlow<WeatherAppUiState> = _uiState.asStateFlow()
 
     private val inFlightLoads = mutableMapOf<String, Job>()
+    private var locationResolveJob: Job? = null
     private var searchJob: Job? = null
     private var hasLoadedSavedPlaces = false
 
@@ -170,7 +171,9 @@ class WeatherViewModel(
         val isPreview = _uiState.value.previewPlace?.id == place.id
         if ((!isPreview) && place.isCurrentLocation && locationProvider.hasLocationPermission()) {
             inFlightLoads[place.id]?.cancel()
-            val job = viewModelScope.launch {
+            locationResolveJob?.cancel()
+            lateinit var job: Job
+            job = viewModelScope.launch {
                 _uiState.update { state ->
                     val nextState = when (val existing = state.weatherByPlaceId[place.id]) {
                         is PlaceWeatherState.Loaded -> existing.copy(isRefreshing = true)
@@ -181,13 +184,21 @@ class WeatherViewModel(
                         weatherByPlaceId = state.weatherByPlaceId + (place.id to nextState),
                     )
                 }
-                val resolved = runCatching {
-                    repository.refreshCurrentLocationPlace(forceFresh = true)
-                }.getOrNull() ?: place
-                _uiState.update { it.copy(isResolvingLocation = false) }
+                val resolved = try {
+                    repository.refreshCurrentLocationPlace(forceFresh = true) ?: place
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    place
+                } finally {
+                    if (inFlightLoads[place.id] === job) {
+                        _uiState.update { it.copy(isResolvingLocation = false) }
+                    }
+                }
                 fetchAndStoreWeather(resolved, forceRefresh = true, persistToCache = true)
             }
             inFlightLoads[place.id] = job
+            locationResolveJob = job
         } else {
             loadWeather(place, forceRefresh = true, persistToCache = !isPreview)
         }
@@ -332,13 +343,24 @@ class WeatherViewModel(
         _uiState.update { it.copy(hasLocationPermission = hasPerm) }
         if (!hasPerm) return
 
-        viewModelScope.launch {
+        locationResolveJob?.cancel()
+        lateinit var job: Job
+        job = viewModelScope.launch {
             _uiState.update { it.copy(isResolvingLocation = true, locationMessage = null) }
-            val resolved = repository.enableCurrentLocationMode(forceFresh = true)
+            val resolved = try {
+                repository.enableCurrentLocationMode(forceFresh = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } finally {
+                if (locationResolveJob === job) {
+                    _uiState.update { it.copy(isResolvingLocation = false) }
+                }
+            }
             if (resolved != null) {
                 _uiState.update {
                     it.copy(
-                        isResolvingLocation = false,
                         requestedPlaceId = resolved.id,
                         locationMessage = "Current location: ${resolved.name}",
                     )
@@ -347,12 +369,12 @@ class WeatherViewModel(
             } else {
                 _uiState.update {
                     it.copy(
-                        isResolvingLocation = false,
                         locationMessage = "Could not obtain a location fix. Check system location or pin a fixed place.",
                     )
                 }
             }
         }
+        locationResolveJob = job
     }
 
     fun updateSearchQuery(query: String) {

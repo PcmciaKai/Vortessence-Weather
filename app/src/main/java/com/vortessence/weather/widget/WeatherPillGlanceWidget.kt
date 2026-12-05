@@ -145,8 +145,10 @@ private fun FreeResizingDiagonalPill(
     val padFrac = (1f - fillFrac) * 0.5f
     val outerPadX = (widthDp.value * padFrac).dp
     val outerPadY = (heightDp.value * padFrac).dp
-    val innerWidthDp = (widthDp.value * fillFrac).coerceAtLeast(48f).dp
-    val innerHeightDp = (heightDp.value * fillFrac).coerceAtLeast(48f).dp
+    // Keep innerWidthDp / innerHeightDp strictly proportional to the padded inner container so
+    // lobeDiameter and margins match pillMask 1:1 even on 1-row widgets scaled down to 50%.
+    val innerWidthDp = (widthDp.value * fillFrac).coerceAtLeast(16f).dp
+    val innerHeightDp = (heightDp.value * fillFrac).coerceAtLeast(16f).dp
 
     val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(
         width = innerWidthDp.value,
@@ -166,13 +168,13 @@ private fun FreeResizingDiagonalPill(
     // cap diameter and inter-cap separation so it never overlaps the temperature at any size.
     val iconByCap = geom.thickness * (if (isSpaciousSpan) 0.72f else 0.68f)
     val iconBySpan = geom.centerDistance * 0.68f
-    val iconSize = minOf(iconByCap, iconBySpan).coerceIn(22f, 124f).dp
+    val iconSize = minOf(iconByCap, iconBySpan).coerceIn(14f, 124f).dp
 
     // Keep the temperature box symmetric with the top-right semicircular cap (lobeDiameter × lobeDiameter)
     // for typical temperatures (<= 4 chars like "5°C", "21°C") so text stays dead-centered on C_TR.
     val tempWidthFactor = if (state.tempText.length >= 5) 1.10f else 1.0f
-    val tempBoxWidth = (lobeDiameter * tempWidthFactor).coerceAtMost((innerWidthDp - (innerMarginX * 2)).coerceAtLeast(36.dp))
-    val tempBoxHeight = lobeDiameter.coerceAtMost((innerHeightDp - (innerMarginY * 2)).coerceAtLeast(34.dp))
+    val tempBoxWidth = (lobeDiameter * tempWidthFactor).coerceAtMost((innerWidthDp - (innerMarginX * 2)).coerceAtLeast(16.dp))
+    val tempBoxHeight = lobeDiameter.coerceAtMost((innerHeightDp - (innerMarginY * 2)).coerceAtLeast(16.dp))
 
     val baseTempRatio = when {
         state.tempText.length >= 5 -> if (isSpaciousSpan) 0.34f else 0.31f
@@ -181,7 +183,7 @@ private fun FreeResizingDiagonalPill(
     }
     val tempByCap = geom.thickness * baseTempRatio
     val tempBySpan = geom.centerDistance * 0.40f
-    val tempFontSp = minOf(tempByCap, tempBySpan).coerceIn(13.5f, 56f)
+    val tempFontSp = minOf(tempByCap, tempBySpan).coerceIn(10f, 56f)
     val metaFontSp = (geom.thickness * 0.13f).coerceIn(10f, 16f)
 
     Box(

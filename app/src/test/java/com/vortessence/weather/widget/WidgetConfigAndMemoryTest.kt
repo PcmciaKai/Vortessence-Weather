@@ -184,4 +184,41 @@ class WidgetConfigAndMemoryTest {
         assertTrue(normal.thickness > small.thickness)
         assertTrue(maxFill.thickness > normal.thickness)
     }
+
+    @Test
+    fun compactOneRowDiagonalPillAt50Percent_keepsLobeInsideScaledInnerHeight() {
+        // Regression test: on a 2x1 1-row widget (160dp x 76dp) at 50%, inner box is 80dp x 38dp.
+        val fillFrac = WidgetBitmapRenderer.computeSlotFillFraction(50)
+        val innerW = (160f * fillFrac).coerceAtLeast(16f)
+        val innerH = (76f * fillFrac).coerceAtLeast(16f)
+        val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(innerW, innerH, 50)
+        assertEquals(38f, innerH, 0.01f)
+        assertTrue(
+            "Lobe diameter (${geom.thickness}) must fit strictly inside innerH ($innerH)",
+            geom.thickness < innerH,
+        )
+        assertTrue(
+            "Top-right and bottom-left lobe centers stay inside inner box",
+            (geom.topRightLobeCenterY > 0f) && (geom.bottomLeftLobeCenterY < innerH),
+        )
+    }
+
+    @Test
+    fun expressive1x1At50Percent_fitsIconAndTemperatureWithoutVerticalClipping() {
+        val diameter50 = 72f * WidgetBitmapRenderer.computeSlotFillFraction(50) // 36dp
+        for (shape in WidgetShapeStyle.entries) {
+            val safeFracs = WidgetBitmapRenderer.shapeSafeContentBoxFractions(shape)
+            val safeW = (diameter50 * safeFracs.first).coerceAtLeast(24f)
+            val safeH = (diameter50 * safeFracs.second).coerceAtLeast(24f)
+            val safeMin = minOf(safeW, safeH)
+            val iconSize = (safeMin * 0.38f).coerceIn(9.5f, 30f)
+            val tempSp = (safeMin * 0.25f).coerceIn(8.5f, 20f)
+            // Account for Android TextView ~1.35x line height with font padding
+            val estimatedContentHeight = iconSize + (tempSp * 1.35f)
+            assertTrue(
+                "Shape $shape @ 50% 1x1 needs $estimatedContentHeight <= safeH $safeH",
+                estimatedContentHeight <= safeH,
+            )
+        }
+    }
 }

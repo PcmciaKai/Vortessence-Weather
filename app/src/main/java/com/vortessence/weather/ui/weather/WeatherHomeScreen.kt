@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.vortessence.weather.core.model.AirQualityData
 import com.vortessence.weather.core.model.CurrentWeather
 import com.vortessence.weather.core.model.DailyPoint
@@ -559,6 +560,7 @@ private fun WeatherPlacePage(
                             tileCache = tileCache,
                             cardColor = skyCardColor,
                             contentColor = skyContentColor,
+                            refreshKey = snapshot.fetchedAtEpochSec,
                             onClick = onOpenRadar,
                         )
                     }
@@ -643,6 +645,10 @@ private fun HeroWeatherSection(
 
     var nowEpochSec by remember(snapshot.fetchedAtEpochSec) {
         mutableLongStateOf(maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec))
+    }
+    LifecycleResumeEffect(snapshot.fetchedAtEpochSec) {
+        nowEpochSec = maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec)
+        onPauseOrDispose {}
     }
     LaunchedEffect(snapshot.fetchedAtEpochSec) {
         while (true) {
