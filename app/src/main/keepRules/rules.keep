@@ -1,0 +1,18 @@
+# Keep kotlinx.serialization serializers for domain and navigation routes under R8
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+
+-keepclassmembers class com.vortessence.weather.**$$serializer {
+    static final ** INSTANCE;
+}
+-keepclassmembers class com.vortessence.weather.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.vortessence.weather.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Keep Glance ActionCallback zero-argument constructors instantiated reflectively by RunCallbackAction
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}

@@ -1,0 +1,171 @@
+package com.vortessence.weather.data.provider
+
+import com.vortessence.weather.core.model.WeatherCondition
+import com.vortessence.weather.core.model.WeatherPlace
+import com.vortessence.weather.core.model.WeatherProviderId
+import com.vortessence.weather.core.network.NetworkClient
+import com.vortessence.weather.data.science.MeteorologyMath
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+/**
+ * Bright Sky open-source proxy for Deutscher Wetterdienst (DWD) MOSMIX/ICON data.
+ * Best coverage across Germany and immediate Central European border regions.
+ */
+class BrightSkyDwdProvider(
+    private val networkClient: NetworkClient,
+) : WeatherProvider {
+
+    override val supportedProviders: Set<WeatherProviderId> = setOf(WeatherProviderId.BRIGHT_SKY_DWD)
+
+    override fun supportsLocation(providerId: WeatherProviderId, place: WeatherPlace): Boolean =
+        isSupportedLocation(place)
+
+    override suspend fun fetchForecast(
+        providerId: WeatherProviderId,
+        place: WeatherPlace,
+    ): ProviderForecast {
+        val zone = runCatching { ZoneId.of(place.timezoneId) }.getOrDefault(ZoneId.of("Europe/Berlin"))
+        val now = Instant.now()
+        // Start 3 hours in the past so barometric pressure tendency is always available even near midnight.
+        val startTimestamp = now.minus(3, ChronoUnit.HOURS).truncatedTo(ChronoUnit.HOURS)
+        val endDate = now.atZone(zone).toLocalDate().plusDays(9)
+
+        val lat = String.format(Locale.US, "%.4f", place.latitude)
+        val lon = String.format(Locale.US, "%.4f", place.longitude)
+        val url = "$BASE_URL/weather?lat=$lat&lon=$lon&date=$startTimestamp&last_date=$endDate&units=dwd"
+
+        val body = networkClient.getString(url)
+        val dto = networkClient.json.decodeFromString<BrightSkyWeatherResponseDto>(body)
+        return mapResponse(dto, zone.id, now.epochSecond)
+    }
+
+    companion object {
+        private const val BASE_URL = "https://api.brightsky.dev"
+
+        fun isSupportedLocation(place: WeatherPlace): Boolean {
+            if (place.countryCode.equals("DE", ignoreCase = true)) return true
+            return place.latitude in 46.5..55.5 && place.longitude in 5.0..16.0
+        }
+
+        internal fun mapResponse(
+            dto: BrightSkyWeatherResponseDto,
+            timezoneId: String,
+            fetchedAtEpochSec: Long,
+        ): ProviderForecast {
+            val hourly = buildList {
+                for (record in dto.weather) {
+                    val epochSec = runCatching { OffsetDateTime.parse(record.timestamp).toEpochSecond() }
+                        .getOrNull() ?: continue
+                    val temp = record.temperature ?: continue
+                    if (!temp.isFinite()) continue
+
+                    add(
+                        RawHourlyPoint(
+                            epochSec = epochSec,
+                            condition = mapCondition(record.condition, record.icon, record.cloudCover),
+                            isDay = parseIsDay(record.icon),
+                            temperatureC = temp,
+                            apparentTemperatureC = MeteorologyMath.apparentTemperatureC(
+                                temperatureC = temp,
+                                relativeHumidityPercent = record.relativeHumidity,
+                                windSpeedKmh = record.windSpeed,
+                            ),
+                            precipitationProbabilityPercent =
+                                record.precipitationProbability ?: record.precipitationProbability6h,
+                            precipitationMm = record.precipitation,
+                            windSpeedKmh = record.windSpeed,
+                            windGustKmh = record.windGustSpeed,
+                            windDirectionDeg = record.windDirection,
+                            surfacePressureHpa = record.pressureMsl,
+                            relativeHumidityPercent = record.relativeHumidity,
+                            dewPointC = record.dewPoint,
+                            visibilityMeters = record.visibility,
+                            cloudCoverPercent = record.cloudCover,
+                        ),
+                    )
+                }
+            }
+
+            val daily = HourlyToDailyAggregator.aggregate(hourly, timezoneId)
+
+            return ProviderForecast(
+                providerId = WeatherProviderId.BRIGHT_SKY_DWD,
+                timezoneId = timezoneId,
+                utcOffsetSeconds = null,
+                fetchedAtEpochSec = fetchedAtEpochSec,
+                current = null,
+                hourly = hourly,
+                daily = daily,
+            )
+        }
+
+        internal fun parseIsDay(icon: String?): Boolean? = when {
+            icon == null -> null
+            icon.endsWith("-day") -> true
+            icon.endsWith("-night") -> false
+            else -> null
+        }
+
+        internal fun mapCondition(
+            condition: String?,
+            icon: String?,
+            cloudCover: Double?,
+        ): WeatherCondition = when (condition?.lowercase(Locale.US)) {
+            "thunderstorm" -> WeatherCondition.THUNDERSTORM
+            "hail" -> WeatherCondition.THUNDERSTORM_WITH_HAIL
+            "snow" -> WeatherCondition.MODERATE_SNOW
+            "sleet" -> WeatherCondition.FREEZING_RAIN
+            "rain" -> WeatherCondition.MODERATE_RAIN
+            "fog" -> WeatherCondition.FOG
+            "dry", null -> when (icon?.lowercase(Locale.US)) {
+                "clear-day", "clear-night" -> WeatherCondition.CLEAR
+                "partly-cloudy-day", "partly-cloudy-night" -> WeatherCondition.PARTLY_CLOUDY
+                "cloudy" -> WeatherCondition.OVERCAST
+                "fog" -> WeatherCondition.FOG
+                "rain" -> WeatherCondition.MODERATE_RAIN
+                "sleet" -> WeatherCondition.FREEZING_RAIN
+                "snow" -> WeatherCondition.MODERATE_SNOW
+                "hail" -> WeatherCondition.THUNDERSTORM_WITH_HAIL
+                "thunderstorm" -> WeatherCondition.THUNDERSTORM
+                else -> when {
+                    cloudCover == null -> WeatherCondition.UNKNOWN
+                    cloudCover < 15.0 -> WeatherCondition.CLEAR
+                    cloudCover < 40.0 -> WeatherCondition.MAINLY_CLEAR
+                    cloudCover < 75.0 -> WeatherCondition.PARTLY_CLOUDY
+                    else -> WeatherCondition.OVERCAST
+                }
+            }
+            else -> WeatherCondition.UNKNOWN
+        }
+    }
+}
+
+@Serializable
+internal data class BrightSkyWeatherResponseDto(
+    val weather: List<BrightSkyRecordDto> = emptyList(),
+)
+
+@Serializable
+internal data class BrightSkyRecordDto(
+    val timestamp: String,
+    val temperature: Double? = null,
+    @SerialName("relative_humidity") val relativeHumidity: Double? = null,
+    @SerialName("dew_point") val dewPoint: Double? = null,
+    val precipitation: Double? = null,
+    @SerialName("precipitation_probability") val precipitationProbability: Double? = null,
+    @SerialName("precipitation_probability_6h") val precipitationProbability6h: Double? = null,
+    @SerialName("wind_speed") val windSpeed: Double? = null,
+    @SerialName("wind_gust_speed") val windGustSpeed: Double? = null,
+    @SerialName("wind_direction") val windDirection: Double? = null,
+    @SerialName("pressure_msl") val pressureMsl: Double? = null,
+    @SerialName("cloud_cover") val cloudCover: Double? = null,
+    val visibility: Double? = null,
+    val condition: String? = null,
+    val icon: String? = null,
+)

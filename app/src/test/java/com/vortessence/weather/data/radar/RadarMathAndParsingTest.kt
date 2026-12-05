@@ -1,0 +1,303 @@
+package com.vortessence.weather.data.radar
+
+import com.vortessence.weather.ui.radar.formatRelativeRadarOffset
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RadarMathAndParsingTest {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
+    }
+
+    @Test
+    fun webMercator_roundTripPreservesCoordinates() {
+        val berlinLat = 52.5200
+        val berlinLon = 13.4050
+        val zoom = 7.5
+        val px = WebMercatorMath.latLonToWorldPixel(berlinLat, berlinLon, zoom)
+        val back = WebMercatorMath.worldPixelToLatLon(px.x, px.y, zoom)
+        assertEquals(berlinLat, back.latitude, 1e-5)
+        assertEquals(berlinLon, back.longitude, 1e-5)
+    }
+
+    @Test
+    fun webMercator_mapToRadarTileSourceCropsParentWhenOverZoomed() {
+        // At zoom 7 (<= MAX_RADAR_TILE_ZOOM), returns full 256x256 tile
+        val native = WebMercatorMath.mapToRadarTileSource(basemapZ = 7, basemapX = 68, basemapY = 41)
+        assertEquals(7, native.zoom)
+        assertEquals(68, native.x)
+        assertEquals(41, native.y)
+        assertEquals(0, native.srcLeft)
+        assertEquals(0, native.srcTop)
+        assertEquals(256, native.srcSize)
+
+        // At zoom 9 (2 levels above 7 -> 4x4 sub-quadrants of 64px each)
+        // basemapX = 68*4 + 3 = 275, basemapY = 41*4 + 2 = 166
+        val cropped = WebMercatorMath.mapToRadarTileSource(basemapZ = 9, basemapX = 275, basemapY = 166)
+        assertEquals(7, cropped.zoom)
+        assertEquals(68, cropped.x)
+        assertEquals(41, cropped.y)
+        assertEquals(192, cropped.srcLeft)
+        assertEquals(128, cropped.srcTop)
+        assertEquals(64, cropped.srcSize)
+    }
+
+    @Test
+    fun webMercator_parentTileFallbackComputesCorrectQuadrant() {
+        assertNull(WebMercatorMath.parentTileFallback(WebMercatorMath.MIN_ZOOM, 4, 2))
+
+        val fallback = WebMercatorMath.parentTileFallback(z = 7, x = 67, y = 43)
+        assertNotNull(fallback)
+        assertEquals(6, fallback!!.zoom)
+        assertEquals(33, fallback.x)
+        assertEquals(21, fallback.y)
+        assertEquals(128, fallback.srcLeft)
+        assertEquals(128, fallback.srcTop)
+        assertEquals(128, fallback.srcSize)
+    }
+
+    @Test
+    fun webMercator_computeVisibleTilesWrapsAntimeridianAndSkipsInvalidY() {
+        val tiles = WebMercatorMath.computeVisibleTiles(
+            centerLat = 0.0,
+            centerLon = 179.5,
+            zoomFloat = 4.0,
+            viewportWidthPx = 800f,
+            viewportHeightPx = 600f,
+        )
+        assertTrue(tiles.isNotEmpty())
+        assertTrue(tiles.all { it.x in 0 until 16 && it.y in 0 until 16 })
+        // Should wrap across 15 -> 0
+        assertTrue(tiles.any { it.x == 15 } && tiles.any { it.x == 0 })
+    }
+
+    @Test
+    fun webMercator_hiDpiTileDisplaySizeReducesVisibleTileCountAndPreservesFocalZoom() {
+        val rawTiles = WebMercatorMath.computeVisibleTiles(
+            centerLat = 50.13,
+            centerLon = 8.92,
+            zoomFloat = 7.0,
+            viewportWidthPx = 1200f,
+            viewportHeightPx = 2670f,
+            tileDisplaySizePx = 256.0,
+        )
+        val scaledTiles = WebMercatorMath.computeVisibleTiles(
+            centerLat = 50.13,
+            centerLon = 8.92,
+            zoomFloat = 6.0,
+            viewportWidthPx = 1200f,
+            viewportHeightPx = 2670f,
+            tileDisplaySizePx = 512.0,
+        )
+        assertTrue("Expected ~4x fewer tiles at 512px display size", scaledTiles.size * 3 <= rawTiles.size)
+
+        // Focal-point pinch zoom at 512px display size keeps geo point stationary under fingers
+        val vpW = 1200.0
+        val vpH = 2670.0
+        val focalX = 320.0
+        val focalY = 740.0
+        val oldCenterPx = WebMercatorMath.latLonToWorldPixel(50.13, 8.92, 6.0, 512.0)
+        val geoUnderFinger = WebMercatorMath.worldPixelToLatLon(
+            oldCenterPx.x + (focalX - vpW * 0.5),
+            oldCenterPx.y + (focalY - vpH * 0.5),
+            6.0,
+            512.0,
+        )
+        val (newLat, newLon, newZoom) = WebMercatorMath.panAndZoomAroundFocalPoint(
+            centerLat = 50.13,
+            centerLon = 8.92,
+            currentZoom = 6.0,
+            zoomScaleFactor = 1.5,
+            panDx = 0.0,
+            panDy = 0.0,
+            focalX = focalX,
+            focalY = focalY,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
+            tileDisplaySizePx = 512.0,
+        )
+        val (screenXAfter, screenYAfter) = WebMercatorMath.latLonToScreenOffset(
+            targetLat = geoUnderFinger.latitude,
+            targetLon = geoUnderFinger.longitude,
+            centerLat = newLat,
+            centerLon = newLon,
+            zoomFloat = newZoom,
+            viewportWidthPx = vpW.toFloat(),
+            viewportHeightPx = vpH.toFloat(),
+            tileDisplaySizePx = 512.0,
+        )
+        assertEquals(focalX.toFloat(), screenXAfter, 0.5f)
+        assertEquals(focalY.toFloat(), screenYAfter, 0.5f)
+    }
+
+    @Test
+    fun rainViewerParseTimeline_ordersPastAndNowcastAndSelectsLatestObserved() {
+        val sample = """
+            {
+              "version": "2.0",
+              "generated": 1781524800,
+              "host": "https://tilecache.rainviewer.com",
+              "radar": {
+                "past": [
+                  {"time": 1781523600, "path": "/v2/radar/1781523600"},
+                  {"time": 1781523000, "path": "/v2/radar/1781523000"},
+                  {"time": 1781524200, "path": "/v2/radar/1781524200"}
+                ],
+                "nowcast": [
+                  {"time": 1781524800, "path": "/v2/radar/nowcast_1"},
+                  {"time": 1781525400, "path": "/v2/radar/nowcast_2"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val timeline = RainViewerRadarClient.parseTimeline(sample, json)
+        assertEquals(5, timeline.frames.size)
+        assertEquals(2, timeline.latestObservedIndex)
+        assertEquals(1781524200L, timeline.latestObservedFrame?.epochSec)
+        assertEquals(RadarFrameKind.PAST, timeline.frames[0].kind)
+        assertEquals(RadarFrameKind.PAST, timeline.frames[2].kind)
+        assertEquals(RadarFrameKind.FORECAST, timeline.frames[3].kind)
+        assertTrue(timeline.hasForecastFrames)
+
+        val tileUrl = RainViewerRadarClient.radarTileUrl(timeline.host, timeline.frames[2], 7, 68, 41)
+        assertEquals(
+            "https://tilecache.rainviewer.com/v2/radar/1781524200/256/7/68/41/2/1_0.png",
+            tileUrl,
+        )
+    }
+
+    @Test
+    fun rainViewerParseTimeline_handlesMissingNowcastGracefully() {
+        val sample = """
+            {
+              "generated": 1781524800,
+              "host": "https://tilecache.rainviewer.com",
+              "radar": {
+                "past": [
+                  {"time": 1781523600, "path": "/v2/radar/1781523600"},
+                  {"time": 1781524200, "path": "/v2/radar/1781524200"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val timeline = RainViewerRadarClient.parseTimeline(sample, json)
+        assertEquals(2, timeline.frames.size)
+        assertEquals(1, timeline.latestObservedIndex)
+        assertFalse(timeline.hasForecastFrames)
+    }
+
+    @Test
+    fun formatRelativeRadarOffset_formatsPastLatestAndForecastLabels() {
+        val latest = 1781524200L
+        assertEquals(
+            "-20m ago",
+            formatRelativeRadarOffset(RadarFrame(latest - 1200L, "/p", RadarFrameKind.PAST), latest),
+        )
+        assertEquals(
+            "Latest observed",
+            formatRelativeRadarOffset(RadarFrame(latest, "/p", RadarFrameKind.PAST), latest),
+        )
+        assertEquals(
+            "+30m forecast",
+            formatRelativeRadarOffset(RadarFrame(latest + 1800L, "/f", RadarFrameKind.FORECAST), latest),
+        )
+    }
+
+    @Test
+    fun webMercator_pinchZoomKeepsGeographicPointUnderFocalPointStationary() {
+        val vpW = 1000.0
+        val vpH = 1600.0
+        val focalX = 250.0
+        val focalY = 400.0
+        val initialLat = 52.52
+        val initialLon = 13.405
+        val initialZoom = 6.0
+
+        // Geographic location under focal point BEFORE zooming 2x
+        val oldCenterPx = WebMercatorMath.latLonToWorldPixel(initialLat, initialLon, initialZoom)
+        val geoUnderFinger = WebMercatorMath.worldPixelToLatLon(
+            oldCenterPx.x + (focalX - vpW * 0.5),
+            oldCenterPx.y + (focalY - vpH * 0.5),
+            initialZoom,
+        )
+
+        val (newLat, newLon, newZoom) = WebMercatorMath.panAndZoomAroundFocalPoint(
+            centerLat = initialLat,
+            centerLon = initialLon,
+            currentZoom = initialZoom,
+            zoomScaleFactor = 2.0,
+            panDx = 0.0,
+            panDy = 0.0,
+            focalX = focalX,
+            focalY = focalY,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
+        )
+
+        assertEquals(7.0, newZoom, 1e-6)
+        val (screenXAfter, screenYAfter) = WebMercatorMath.latLonToScreenOffset(
+            targetLat = geoUnderFinger.latitude,
+            targetLon = geoUnderFinger.longitude,
+            centerLat = newLat,
+            centerLon = newLon,
+            zoomFloat = newZoom,
+            viewportWidthPx = vpW.toFloat(),
+            viewportHeightPx = vpH.toFloat(),
+        )
+        assertEquals(focalX.toFloat(), screenXAfter, 0.5f)
+        assertEquals(focalY.toFloat(), screenYAfter, 0.5f)
+    }
+
+    @Test
+    fun basemapTileUrl_usesKeylessBkgTopPlusOpenWithWmtsZYXOrder() {
+        val url = RainViewerRadarClient.basemapTileUrl(z = 6, x = 34, y = 21, darkStyle = false)
+        assertEquals(
+            "https://sgx.geodatenzentrum.de/wmts_topplus_open/tile/1.0.0/web_grau/default/WEBMERCATOR/6/21/34.png",
+            url,
+        )
+        assertFalse(url.contains("cartocdn"))
+    }
+
+    @Test
+    fun radarColorEnhancer_remapsBeigeDrizzleToVividCyanAndDetectsEmptyTiles() {
+        // Transparent tile -> false
+        val empty = IntArray(16) { 0 }
+        assertFalse(RadarColorEnhancer.enhancePixelsInPlace(empty))
+
+        // RainViewer murky beige-grey light rain: (146, 136, 113, a=100) -> vivid sky-cyan (B > G > R)
+        val beigeLightRain = (100 shl 24) or (146 shl 16) or (136 shl 8) or 113
+        val enhancedLight = RadarColorEnhancer.enhanceArgb(beigeLightRain)
+        val outA = (enhancedLight ushr 24) and 0xFF
+        val outR = (enhancedLight ushr 16) and 0xFF
+        val outG = (enhancedLight ushr 8) and 0xFF
+        val outB = enhancedLight and 0xFF
+        assertTrue("Alpha should be boosted for legibility: $outA", outA > 130)
+        assertTrue("Remapped light rain should be vivid cyan-blue (B > G > R), got ($outR,$outG,$outB)", outB > outG && outG > outR)
+
+        // Heavy storm yellow (#FFEE00, a=255) -> preserved untouched
+        val stormYellow = (0xFF shl 24) or (0xFF shl 16) or (0xEE shl 8) or 0x00
+        assertEquals(stormYellow, RadarColorEnhancer.enhanceArgb(stormYellow))
+
+        // Deep navy (#004768) -> brighter cobalt, monotonically approaching bright azure (#00A3E0)
+        val deepNavy = (0xFF shl 24) or (0x00 shl 16) or (0x47 shl 8) or 0x68
+        val midBlue = (0xFF shl 24) or (0x00 shl 16) or (0x77 shl 8) or 0xAA
+        val brightAzure = (0xFF shl 24) or (0x00 shl 16) or (0xA3 shl 8) or 0xE0
+        val enhancedNavy = RadarColorEnhancer.enhanceArgb(deepNavy)
+        val enhancedMid = RadarColorEnhancer.enhanceArgb(midBlue)
+        val enhancedAzure = RadarColorEnhancer.enhanceArgb(brightAzure)
+        assertTrue((enhancedNavy and 0xFF) > 0x80)
+        assertTrue((enhancedNavy and 0xFF) < (enhancedMid and 0xFF))
+        assertTrue((enhancedMid and 0xFF) < (enhancedAzure and 0xFF))
+        assertEquals(brightAzure, enhancedAzure)
+    }
+}

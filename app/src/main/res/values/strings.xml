@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Weather</string>
+    <string name="nav_weather">Weather</string>
+    <string name="nav_locations">Locations</string>
+    <string name="nav_radar">Radar</string>
+    <string name="nav_settings">Settings</string>
+    <string name="action_back">Back</string>
+    <string name="widget_weather_label">Weather Expressive</string>
+    <string name="widget_weather_description">Resizable 1x1+ Material 3 Expressive weather widget with customizable shape, theme, and hourly updates.</string>
+    <string name="widget_config_title">Customize Widget</string>
+</resources>
