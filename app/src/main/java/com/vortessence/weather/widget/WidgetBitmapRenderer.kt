@@ -54,9 +54,12 @@ object WidgetBitmapRenderer {
     internal data class DiagonalPillGeometry(
         val centerX: Float,
         val centerY: Float,
+        val marginX: Float,
+        val marginY: Float,
         val length: Float,
         val thickness: Float,
         val cornerRadius: Float,
+        val centerDistance: Float,
         val rotationDegrees: Float,
         val topRightLobeCenterX: Float,
         val topRightLobeCenterY: Float,
@@ -68,9 +71,9 @@ object WidgetBitmapRenderer {
      * Computes exact dimensions and tilt angle for a diagonal stadium running bottom-left to
      * top-right (`/`) that fits tangent inside any `[0, width] × [0, height]` rectangle.
      *
-     * [sizePercent] (`75..115`):
-     * - `75..100`: scales outer breathing margin down to flush (`1.5%` at `100%`)
-     * - `100..115`: hugs the slot edges (`0.8%` margin) and increases pill plumpness/fill
+     * Because the two semicircular caps touch `[marginX, width - marginX] × [marginY, height - marginY]`,
+     * anchoring a `thickness × thickness` box to `TopEnd` with `(top = marginY, end = marginX)` or
+     * `BottomStart` with `(bottom = marginY, start = marginX)` centers its content dead-on inside each cap.
      */
     internal fun computeDiagonalPillGeometry(
         width: Float,
@@ -87,19 +90,23 @@ object WidgetBitmapRenderer {
         } else {
             (0.035f - ((scale - 1f) * 0.20f)).coerceIn(0.005f, 0.035f)
         }
-        val capRadiusFactor = if (scale <= 1f) {
-            0.330f
-        } else {
-            (0.330f + ((scale - 1f) * 0.17f)).coerceAtMost(0.356f)
-        }
 
         val marginX = safeW * outerInsetFrac
         val marginY = safeH * outerInsetFrac
         val innerW = (safeW - (marginX * 2f)).coerceAtLeast(8f)
         val innerH = (safeH - (marginY * 2f)).coerceAtLeast(8f)
         val minInner = min(innerW, innerH)
+        val maxInner = max(innerW, innerH)
+        val aspect = maxInner / minInner.coerceAtLeast(1f)
 
-        val radius = (minInner * capRadiusFactor).coerceAtMost(minInner * 0.44f)
+        // Plump cap radius: chunky ~0.315 on 1:1 squares (preserving clear non-overlapping diagonal
+        // separation between icon and temp), smoothly boosting up to ~0.415 on stretched rectangles
+        // so tall 2x2 or wide 2x1 pills never look like thin tubes.
+        val aspectBoost = ((aspect - 1f).coerceIn(0f, 0.75f) / 0.75f) * 0.085f
+        val sizeBoost = if (scale > 1f) ((scale - 1f) * 0.12f) else 0f
+        val capRadiusFactor = (0.315f + aspectBoost + sizeBoost).coerceIn(0.31f, 0.42f)
+
+        val radius = (minInner * capRadiusFactor).coerceAtMost(minInner * 0.43f)
         val thickness = radius * 2f
 
         val trX = safeW - marginX - radius
@@ -116,9 +123,12 @@ object WidgetBitmapRenderer {
         return DiagonalPillGeometry(
             centerX = safeW * 0.5f,
             centerY = safeH * 0.5f,
+            marginX = marginX,
+            marginY = marginY,
             length = length,
             thickness = thickness,
             cornerRadius = radius,
+            centerDistance = centerDist,
             rotationDegrees = angleDeg,
             topRightLobeCenterX = trX,
             topRightLobeCenterY = trY,
@@ -400,7 +410,7 @@ object WidgetBitmapRenderer {
 
     /**
      * Renders a pure-white anti-aliased expressive shape mask bitmap for live `ColorFilter.tint`
-     * in Glance widgets, honoring [sizePercent] for slot margin fill.
+     * in Glance widgets, scaling uniformly in X and Y according to [sizePercent].
      */
     fun renderShapeMaskBitmap(
         context: Context,
@@ -443,9 +453,9 @@ object WidgetBitmapRenderer {
         val canvas = Canvas(bitmap)
         val scale = WidgetPrefsKeys.clampSizePercent(sizePercent) / 100f
         val insetFrac = if (scale <= 1f) {
-            (((1f - scale) * 0.45f) + 0.015f).coerceIn(0.015f, 0.14f)
+            (((1f - scale) * 0.42f) + 0.035f).coerceIn(0.035f, 0.14f)
         } else {
-            0.005f
+            (0.035f - ((scale - 1f) * 0.20f)).coerceIn(0.005f, 0.035f)
         }
         val inset = side * insetFrac
         val drawSpan = side - (inset * 2f)
@@ -521,10 +531,10 @@ object WidgetBitmapRenderer {
             sizePercent = sizePercent,
         )
         val rect = RectF(
-            geom.centerX - geom.length * 0.5f,
-            geom.centerY - geom.thickness * 0.5f,
-            geom.centerX + geom.length * 0.5f,
-            geom.centerY + geom.thickness * 0.5f,
+            geom.centerX - (geom.length * 0.5f),
+            geom.centerY - (geom.thickness * 0.5f),
+            geom.centerX + (geom.length * 0.5f),
+            geom.centerY + (geom.thickness * 0.5f),
         )
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -541,7 +551,8 @@ object WidgetBitmapRenderer {
     }
 
     /**
-     * Renders a crisp vector weather condition icon into a compact 128×128 ARGB_8888 [Bitmap] (~64 KB).
+     * Renders a crisp, optically centered vector weather condition icon into a compact 128×128
+     * ARGB_8888 [Bitmap] (~64 KB) filling ~88% of the frame for bold legibility inside widgets.
      */
     fun renderWeatherGlyphBitmap(
         context: Context,
@@ -565,28 +576,28 @@ object WidgetBitmapRenderer {
 
         when (condition) {
             WeatherCondition.CLEAR -> {
-                if (isDay) drawSun(canvas, w * 0.5f, h * 0.5f, w * 0.24f)
-                else drawMoon(canvas, w * 0.5f, h * 0.5f, w * 0.28f)
+                if (isDay) drawSun(canvas, w * 0.5f, h * 0.5f, w * 0.25f)
+                else drawMoon(canvas, w * 0.5f, h * 0.5f, w * 0.34f)
             }
             WeatherCondition.MAINLY_CLEAR, WeatherCondition.PARTLY_CLOUDY -> {
-                if (isDay) drawSun(canvas, w * 0.64f, h * 0.34f, w * 0.17f)
-                else drawMoon(canvas, w * 0.66f, h * 0.34f, w * 0.18f)
-                drawCloud(canvas, w * 0.44f, h * 0.62f, w * 0.62f, cloudLight)
+                if (isDay) drawSun(canvas, w * 0.62f, h * 0.39f, w * 0.175f)
+                else drawMoon(canvas, w * 0.63f, h * 0.39f, w * 0.20f)
+                drawCloud(canvas, w * 0.44f, h * 0.69f, w * 0.72f, cloudLight)
             }
             WeatherCondition.OVERCAST -> {
-                drawCloud(canvas, w * 0.58f, h * 0.44f, w * 0.52f, cloudDark)
-                drawCloud(canvas, w * 0.45f, h * 0.60f, w * 0.66f, cloudLight)
+                drawCloud(canvas, w * 0.58f, h * 0.45f, w * 0.58f, cloudDark)
+                drawCloud(canvas, w * 0.45f, h * 0.62f, w * 0.74f, cloudLight)
             }
             WeatherCondition.FOG, WeatherCondition.DEPOSITING_RIME_FOG -> {
-                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.60f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.70f, cloudDark)
                 val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    strokeWidth = w * 0.08f
+                    strokeWidth = w * 0.085f
                     strokeCap = Paint.Cap.ROUND
                     color = cloudLight
                 }
-                canvas.drawLine(w * 0.2f, h * 0.68f, w * 0.8f, h * 0.68f, linePaint)
+                canvas.drawLine(w * 0.16f, h * 0.70f, w * 0.84f, h * 0.70f, linePaint)
                 linePaint.color = cloudDark
-                canvas.drawLine(w * 0.28f, h * 0.83f, w * 0.72f, h * 0.83f, linePaint)
+                canvas.drawLine(w * 0.24f, h * 0.85f, w * 0.76f, h * 0.85f, linePaint)
             }
             WeatherCondition.LIGHT_DRIZZLE,
             WeatherCondition.MODERATE_DRIZZLE,
@@ -596,14 +607,14 @@ object WidgetBitmapRenderer {
             WeatherCondition.MODERATE_RAIN,
             WeatherCondition.RAIN_SHOWERS,
             -> {
-                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.64f, cloudLight)
+                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.72f, cloudLight)
                 drawRain(canvas, w, h, heavy = false)
             }
             WeatherCondition.HEAVY_RAIN,
             WeatherCondition.FREEZING_RAIN,
             WeatherCondition.HEAVY_RAIN_SHOWERS,
             -> {
-                drawCloud(canvas, w * 0.5f, h * 0.40f, w * 0.66f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.40f, w * 0.74f, cloudDark)
                 drawRain(canvas, w, h, heavy = true)
             }
             WeatherCondition.SLIGHT_SNOW,
@@ -612,28 +623,28 @@ object WidgetBitmapRenderer {
             WeatherCondition.SNOW_GRAINS,
             WeatherCondition.SNOW_SHOWERS,
             -> {
-                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.64f, cloudLight)
+                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.72f, cloudLight)
                 val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = snowColor }
-                val r = w * 0.06f
-                canvas.drawCircle(w * 0.32f, h * 0.74f, r, p)
-                canvas.drawCircle(w * 0.50f, h * 0.82f, r, p)
-                canvas.drawCircle(w * 0.68f, h * 0.74f, r, p)
+                val r = w * 0.068f
+                canvas.drawCircle(w * 0.30f, h * 0.75f, r, p)
+                canvas.drawCircle(w * 0.50f, h * 0.84f, r, p)
+                canvas.drawCircle(w * 0.70f, h * 0.75f, r, p)
             }
             WeatherCondition.THUNDERSTORM, WeatherCondition.THUNDERSTORM_WITH_HAIL -> {
-                drawCloud(canvas, w * 0.5f, h * 0.38f, w * 0.66f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.38f, w * 0.74f, cloudDark)
                 val bolt = Path().apply {
                     moveTo(w * 0.54f, h * 0.52f)
-                    lineTo(w * 0.38f, h * 0.72f)
-                    lineTo(w * 0.50f, h * 0.72f)
-                    lineTo(w * 0.42f, h * 0.92f)
-                    lineTo(w * 0.65f, h * 0.66f)
-                    lineTo(w * 0.52f, h * 0.66f)
+                    lineTo(w * 0.36f, h * 0.73f)
+                    lineTo(w * 0.50f, h * 0.73f)
+                    lineTo(w * 0.42f, h * 0.94f)
+                    lineTo(w * 0.67f, h * 0.66f)
+                    lineTo(w * 0.53f, h * 0.66f)
                     close()
                 }
                 canvas.drawPath(bolt, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = boltColor })
             }
             WeatherCondition.UNKNOWN -> {
-                drawCloud(canvas, w * 0.5f, h * 0.54f, w * 0.62f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.56f, w * 0.72f, cloudDark)
             }
         }
         return bitmap
@@ -649,7 +660,7 @@ object WidgetBitmapRenderer {
             strokeCap = Paint.Cap.ROUND
         }
         val r1 = radius * 1.32f
-        val r2 = radius * 1.72f
+        val r2 = radius * 1.68f
         for (i in 0 until 8) {
             val angle = ((i * 45.0) * PI) / 180.0
             val cosA = cos(angle).toFloat()
@@ -662,10 +673,10 @@ object WidgetBitmapRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFD6E4FF.toInt()
             style = Paint.Style.STROKE
-            strokeWidth = radius * 0.44f
+            strokeWidth = radius * 0.42f
             strokeCap = Paint.Cap.ROUND
         }
-        val r = radius * 0.78f
+        val r = radius * 0.76f
         val rect = RectF(cx - r, cy - r, cx + r, cy + r)
         canvas.drawArc(rect, 35f, 235f, false, paint)
     }
@@ -685,17 +696,17 @@ object WidgetBitmapRenderer {
     private fun drawRain(canvas: Canvas, w: Float, h: Float, heavy: Boolean) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF63B3FF.toInt()
-            strokeWidth = w * 0.075f
+            strokeWidth = w * 0.08f
             strokeCap = Paint.Cap.ROUND
         }
-        val cols = if (heavy) listOf(0.28f, 0.44f, 0.60f, 0.74f) else listOf(0.34f, 0.52f, 0.70f)
+        val cols = if (heavy) listOf(0.26f, 0.43f, 0.60f, 0.76f) else listOf(0.32f, 0.51f, 0.70f)
         cols.forEachIndexed { idx, xFrac ->
             val yOffset = if (idx % 2 == 0) 0f else h * 0.07f
             canvas.drawLine(
                 w * xFrac,
                 h * 0.64f + yOffset,
                 w * (xFrac - 0.06f),
-                h * 0.84f + yOffset,
+                h * 0.86f + yOffset,
                 paint,
             )
         }

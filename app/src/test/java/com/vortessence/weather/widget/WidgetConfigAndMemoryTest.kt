@@ -110,6 +110,7 @@ class WidgetConfigAndMemoryTest {
     fun diagonalPillGeometry_adaptsCleanlyAcrossArbitraryAspectRatiosAndSizeSliders() {
         val sizes = listOf(
             140f to 140f, // 2x2 square
+            220f to 100f, // 2x1 / 3x1 wide diagonal
             210f to 140f, // 3x2 landscape
             140f to 210f, // 2x3 portrait
             280f to 140f, // 4x2 wide
@@ -126,17 +127,21 @@ class WidgetConfigAndMemoryTest {
                 assertTrue("Length exceeds thickness for ${w}x$h @ $scale%", geom.length > geom.thickness)
                 assertTrue("Angle tilts bottom-left to top-right", geom.rotationDegrees < 0f && geom.rotationDegrees > -90f)
 
-                // Top-right lobe sits strictly within [0, w] x [0, h]
-                assertTrue(geom.topRightLobeCenterX > w * 0.5f)
-                assertTrue(geom.topRightLobeCenterY < h * 0.5f)
-                assertTrue(geom.topRightLobeCenterX + geom.cornerRadius <= w + 0.01f)
-                assertTrue(geom.topRightLobeCenterY - geom.cornerRadius >= -0.01f)
+                // Edge-anchored cap alignment: TopEnd box centered at (w - marginX - R, marginY + R)
+                assertEquals(w - geom.marginX - geom.cornerRadius, geom.topRightLobeCenterX, 0.01f)
+                assertEquals(geom.marginY + geom.cornerRadius, geom.topRightLobeCenterY, 0.01f)
 
-                // Bottom-left lobe sits symmetrically within [0, w] x [0, h]
-                assertTrue(geom.bottomLeftLobeCenterX < w * 0.5f)
-                assertTrue(geom.bottomLeftLobeCenterY > h * 0.5f)
-                assertTrue(geom.bottomLeftLobeCenterX - geom.cornerRadius >= -0.01f)
-                assertTrue(geom.bottomLeftLobeCenterY + geom.cornerRadius <= h + 0.01f)
+                // Edge-anchored cap alignment: BottomStart box centered at (marginX + R, h - marginY - R)
+                assertEquals(geom.marginX + geom.cornerRadius, geom.bottomLeftLobeCenterX, 0.01f)
+                assertEquals(h - geom.marginY - geom.cornerRadius, geom.bottomLeftLobeCenterY, 0.01f)
+
+                // Non-overlap separation guarantee between icon and temperature across all aspect ratios
+                val iconSize = minOf(geom.thickness * 0.74f, geom.centerDistance * 0.70f)
+                val tempSp = minOf(geom.thickness * 0.44f, geom.centerDistance * 0.40f)
+                assertTrue(
+                    "Non-overlapping clearance for ${w}x$h @ $scale%",
+                    (iconSize * 0.50f) + (tempSp * 0.60f) < geom.centerDistance,
+                )
             }
         }
 
@@ -146,5 +151,7 @@ class WidgetConfigAndMemoryTest {
         val extraFull = WidgetBitmapRenderer.computeDiagonalPillGeometry(140f, 140f, 115)
         assertTrue(full.thickness > compact.thickness)
         assertTrue(extraFull.thickness > full.thickness)
+        assertTrue(compact.marginX > full.marginX)
+        assertTrue(full.marginX > extraFull.marginX)
     }
 }

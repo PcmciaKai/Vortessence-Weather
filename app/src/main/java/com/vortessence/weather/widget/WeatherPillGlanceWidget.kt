@@ -44,13 +44,9 @@ class WeatherPillWidgetReceiver : GlanceAppWidgetReceiver() {
 /**
  * Dedicated, freely resizable **Pixel Weather Diagonal Pill** widget.
  *
- * Uses [SizeMode.Exact] so the diagonal pill adapts seamlessly to **any** launcher slot width
- * and height (`2×2`, `3×2`, `2×3`, `3×3`, `4×2`, `4×3`, etc.):
- * - Always renders a borderless diagonal stadium sweeping bottom-left to top-right (`/`),
- *   tangent to the slot edges at the exact natural diagonal angle of the resized bounds.
- * - Bold current temperature sits centered inside the top-right lobe (with subtle H/L when wide
- *   enough), while the weather condition glyph anchors the bottom-left lobe.
- * - Honors the user-configurable `sizePercent` slider (`75%..115%`) for slot fill and boldness.
+ * Uses [SizeMode.Exact] with edge-anchored semicircular lobe boxes (`Alignment.TopEnd` for
+ * temperature and `Alignment.BottomStart` for the weather glyph), guaranteeing dead-center
+ * alignment inside both ends of the diagonal pill across any launcher grid and aspect ratio.
  */
 class WeatherPillGlanceWidget : GlanceAppWidget() {
 
@@ -59,7 +55,6 @@ class WeatherPillGlanceWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        // Retain up to 2 aspect-ratio pill masks (portrait & landscape) across recompositions.
         val cachedPillMasks = LinkedHashMap<String, Bitmap>(4, 0.75f, true)
         var cachedGlyphKey: String? = null
         var cachedGlyphBitmap: Bitmap? = null
@@ -128,8 +123,12 @@ class WeatherPillGlanceWidget : GlanceAppWidget() {
 }
 
 /**
- * Renders the borderless diagonal pill filling `[widthDp] × [heightDp]` with temperature centered
- * inside the top-right lobe and weather glyph centered inside the bottom-left lobe.
+ * Renders the plump diagonal pill filling `[widthDp] × [heightDp]` with bold Pixel-Weather-scale
+ * temperature centered inside the top-right cap (`Alignment.TopEnd`) and weather glyph centered
+ * inside the bottom-left cap (`Alignment.BottomStart`).
+ *
+ * Edge-anchoring directly to `TopEnd` and `BottomStart` by `(marginX, marginY)` ensures zero drift
+ * even when a launcher inflates the widget host slightly wider or taller than `LocalSize.current`.
  */
 @Composable
 private fun FreeResizingDiagonalPill(
@@ -146,38 +145,41 @@ private fun FreeResizingDiagonalPill(
         sizePercent = state.sizePercent,
     )
     val lobeDiameter = geom.thickness.dp
-    val lobeRadius = geom.cornerRadius.dp
-    val showHiLo = (widthDp >= 195.dp) && (heightDp >= 120.dp) && (geom.thickness >= 82f) && state.hiLoText.isNotBlank()
-    val showPlace = (geom.thickness >= 124f) && state.placeName.isNotBlank() && state.hasData
+    val marginX = geom.marginX.dp
+    val marginY = geom.marginY.dp
 
-    // Weather icon anchored cleanly inside bottom-left lobe (nudged slightly outward to avoid overlap)
-    val iconSize = (lobeDiameter * 0.58f).coerceIn(36.dp, 108.dp)
-    val iconCenterX = geom.bottomLeftLobeCenterX.dp - (lobeRadius * 0.06f)
-    val iconCenterY = geom.bottomLeftLobeCenterY.dp + (lobeRadius * 0.08f)
-    val iconStart = (iconCenterX - (iconSize / 2))
-        .coerceIn(4.dp, (widthDp - iconSize - 4.dp).coerceAtLeast(4.dp))
-    val iconTop = (iconCenterY - (iconSize / 2))
-        .coerceIn(4.dp, (heightDp - iconSize - 4.dp).coerceAtLeast(4.dp))
+    // Spacious diagonal span lets icon & text scale even bolder without risking overlap.
+    val isSpaciousSpan = geom.centerDistance >= (geom.thickness * 0.85f)
+    val showHiLo = (widthDp >= 195.dp) && (heightDp >= 130.dp) && (geom.thickness >= 92f) && state.hiLoText.isNotBlank()
+    val showPlace = (geom.thickness >= 130f) && state.placeName.isNotBlank() && state.hasData
 
-    // Temperature block anchored cleanly inside top-right lobe
-    val tempBoxWidth = (lobeDiameter * 1.08f).coerceAtMost((widthDp - 8.dp).coerceAtLeast(48.dp))
-    val tempBoxHeight = (lobeDiameter * 0.84f).coerceAtMost((heightDp - 8.dp).coerceAtLeast(40.dp))
-    val tempCenterX = geom.topRightLobeCenterX.dp + (lobeRadius * 0.04f)
-    val tempCenterY = geom.topRightLobeCenterY.dp - (lobeRadius * 0.08f)
-    val tempStart = (tempCenterX - (tempBoxWidth / 2))
-        .coerceIn(4.dp, (widthDp - tempBoxWidth - 4.dp).coerceAtLeast(4.dp))
-    val tempTop = (tempCenterY - (tempBoxHeight / 2))
-        .coerceIn(4.dp, (heightDp - tempBoxHeight - 4.dp).coerceAtLeast(4.dp))
+    // Bold weather glyph centered dead-on inside the bottom-left semicircular cap, bounded by both
+    // cap diameter and inter-cap separation so it can never overlap the temperature.
+    val iconByCap = geom.thickness * (if (isSpaciousSpan) 0.74f else 0.70f)
+    val iconBySpan = geom.centerDistance * 0.70f
+    val iconSize = minOf(iconByCap, iconBySpan).coerceIn(38f, 124f).dp
 
-    val tempScaleFactor = if (state.tempText.length >= 5) 0.255f else 0.305f
-    val tempFontSp = (geom.thickness * tempScaleFactor).coerceIn(20f, 52f)
-    val metaFontSp = (geom.thickness * 0.125f).coerceIn(10.5f, 15f)
+    // Keep the temperature box symmetric with the top-right semicircular cap (lobeDiameter × lobeDiameter)
+    // for typical temperatures (<= 4 chars like "5°C", "21°C") so text stays dead-centered on C_TR.
+    val tempWidthFactor = if (state.tempText.length >= 5) 1.10f else 1.0f
+    val tempBoxWidth = (lobeDiameter * tempWidthFactor).coerceAtMost((widthDp - (marginX * 2)).coerceAtLeast(56.dp))
+    val tempBoxHeight = lobeDiameter.coerceAtMost((heightDp - (marginY * 2)).coerceAtLeast(48.dp))
+
+    val baseTempRatio = when {
+        state.tempText.length >= 5 -> if (isSpaciousSpan) 0.34f else 0.31f
+        state.tempText.length == 4 -> if (isSpaciousSpan) 0.39f else 0.36f
+        else -> if (isSpaciousSpan) 0.44f else 0.41f
+    }
+    val tempByCap = geom.thickness * baseTempRatio
+    val tempBySpan = geom.centerDistance * 0.40f
+    val tempFontSp = minOf(tempByCap, tempBySpan).coerceIn(24f, 56f)
+    val metaFontSp = (geom.thickness * 0.13f).coerceIn(11f, 16f)
 
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
             .clickable(actionStartActivity<MainActivity>()),
-        contentAlignment = Alignment.TopStart,
+        contentAlignment = Alignment.Center,
     ) {
         if (!colors.isTransparent) {
             Image(
@@ -189,10 +191,12 @@ private fun FreeResizingDiagonalPill(
             )
         }
 
-        // Top-right lobe: current temperature (+ subtle H/L when resized wide)
+        // Top-right semicircular cap: dead-centered vertically on C_TR, anchored to TopEnd
         Box(
-            modifier = GlanceModifier.padding(start = tempStart, top = tempTop),
-            contentAlignment = Alignment.TopStart,
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .padding(top = marginY, end = marginX),
+            contentAlignment = Alignment.TopEnd,
         ) {
             Column(
                 modifier = GlanceModifier.size(width = tempBoxWidth, height = tempBoxHeight),
@@ -224,7 +228,7 @@ private fun FreeResizingDiagonalPill(
                         text = state.placeName,
                         style = TextStyle(
                             color = colors.secondaryText,
-                            fontSize = (metaFontSp - 1f).coerceAtLeast(10f).sp,
+                            fontSize = (metaFontSp - 1f).coerceAtLeast(10.5f).sp,
                         ),
                         maxLines = 1,
                     )
@@ -232,17 +236,24 @@ private fun FreeResizingDiagonalPill(
             }
         }
 
-        // Bottom-left lobe: weather condition glyph
+        // Bottom-left semicircular cap: dead-centered horizontally & vertically on C_BL, anchored to BottomStart
         if (glyphBitmap != null) {
             Box(
-                modifier = GlanceModifier.padding(start = iconStart, top = iconTop),
-                contentAlignment = Alignment.TopStart,
+                modifier = GlanceModifier
+                    .fillMaxSize()
+                    .padding(start = marginX, bottom = marginY),
+                contentAlignment = Alignment.BottomStart,
             ) {
-                Image(
-                    provider = ImageProvider(glyphBitmap),
-                    contentDescription = state.conditionLabel.ifBlank { state.condition.label },
-                    modifier = GlanceModifier.size(iconSize),
-                )
+                Box(
+                    modifier = GlanceModifier.size(lobeDiameter),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        provider = ImageProvider(glyphBitmap),
+                        contentDescription = state.conditionLabel.ifBlank { state.condition.label },
+                        modifier = GlanceModifier.size(iconSize),
+                    )
+                }
             }
         }
     }

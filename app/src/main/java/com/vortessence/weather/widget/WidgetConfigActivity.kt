@@ -200,8 +200,8 @@ private fun WidgetConfigScreen(
             isPillWidget -> WidgetBitmapRenderer.renderDiagonalPillPreviewBitmap(
                 context = context,
                 palette = previewPalette,
-                widthDp = 152f,
-                heightDp = 152f,
+                widthDp = 156f,
+                heightDp = 156f,
                 sizePercent = selectedSizePercent,
             )
             else -> WidgetBitmapRenderer.renderShapeBackgroundBitmap(
@@ -314,31 +314,36 @@ private fun WidgetConfigScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (isPillWidget) {
-                            val pillPreviewSize = 152.dp
+                            val pillPreviewSize = 156.dp
                             val geom = WidgetBitmapRenderer.computeDiagonalPillGeometry(
                                 width = pillPreviewSize.value,
                                 height = pillPreviewSize.value,
                                 sizePercent = selectedSizePercent,
                             )
                             val lobeDiameter = geom.thickness.dp
-                            val lobeRadius = geom.cornerRadius.dp
-                            val iconSize = (lobeDiameter * 0.58f).coerceIn(36.dp, 88.dp)
-                            val iconStart = ((geom.bottomLeftLobeCenterX.dp - (lobeRadius * 0.06f)) - (iconSize / 2))
-                                .coerceIn(4.dp, (pillPreviewSize - iconSize - 4.dp).coerceAtLeast(4.dp))
-                            val iconTop = ((geom.bottomLeftLobeCenterY.dp + (lobeRadius * 0.08f)) - (iconSize / 2))
-                                .coerceIn(4.dp, (pillPreviewSize - iconSize - 4.dp).coerceAtLeast(4.dp))
-                            val tempBoxW = (lobeDiameter * 1.08f).coerceAtMost(pillPreviewSize - 8.dp)
-                            val tempBoxH = (lobeDiameter * 0.84f).coerceAtMost(pillPreviewSize - 8.dp)
-                            val tempStart = ((geom.topRightLobeCenterX.dp + (lobeRadius * 0.04f)) - (tempBoxW / 2))
-                                .coerceIn(4.dp, (pillPreviewSize - tempBoxW - 4.dp).coerceAtLeast(4.dp))
-                            val tempTop = ((geom.topRightLobeCenterY.dp - (lobeRadius * 0.08f)) - (tempBoxH / 2))
-                                .coerceIn(4.dp, (pillPreviewSize - tempBoxH - 4.dp).coerceAtLeast(4.dp))
-                            val tempFontSp = (geom.thickness * (if (previewTempText.length >= 5) 0.255f else 0.305f))
-                                .coerceIn(20f, 38f)
+                            val marginX = geom.marginX.dp
+                            val marginY = geom.marginY.dp
+                            val isSpaciousSpan = geom.centerDistance >= (geom.thickness * 0.85f)
+                            val iconSize = minOf(
+                                geom.thickness * (if (isSpaciousSpan) 0.74f else 0.70f),
+                                geom.centerDistance * 0.70f,
+                            ).coerceIn(38f, 96f).dp
+                            val tempWidthFactor = if (previewTempText.length >= 5) 1.10f else 1.0f
+                            val tempBoxW = (lobeDiameter * tempWidthFactor).coerceAtMost(pillPreviewSize - (marginX * 2))
+                            val tempBoxH = lobeDiameter.coerceAtMost(pillPreviewSize - (marginY * 2))
+                            val tempRatio = when {
+                                previewTempText.length >= 5 -> 0.31f
+                                previewTempText.length == 4 -> 0.36f
+                                else -> 0.41f
+                            }
+                            val tempFontSp = minOf(
+                                geom.thickness * tempRatio,
+                                geom.centerDistance * 0.40f,
+                            ).coerceIn(24f, 44f)
 
                             Box(
                                 modifier = Modifier.size(pillPreviewSize),
-                                contentAlignment = Alignment.TopStart,
+                                contentAlignment = Alignment.Center,
                             ) {
                                 if (previewBackdropBitmap != null) {
                                     Image(
@@ -350,7 +355,8 @@ private fun WidgetConfigScreen(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .padding(start = tempStart, top = tempTop)
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = marginY, end = marginX)
                                         .size(width = tempBoxW, height = tempBoxH),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -362,16 +368,22 @@ private fun WidgetConfigScreen(
                                         maxLines = 1,
                                     )
                                 }
-                                Image(
-                                    bitmap = previewGlyphBitmap.asImageBitmap(),
-                                    contentDescription = null,
+                                Box(
                                     modifier = Modifier
-                                        .padding(start = iconStart, top = iconTop)
-                                        .size(iconSize),
-                                )
+                                        .align(Alignment.BottomStart)
+                                        .padding(start = marginX, bottom = marginY)
+                                        .size(lobeDiameter),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = previewGlyphBitmap.asImageBitmap(),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(iconSize),
+                                    )
+                                }
                             }
                             Text(
-                                text = "Diagonal Pill • Freely resizable across any 2×2+ grid",
+                                text = "Diagonal Pill • Freely resizable across any grid",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
