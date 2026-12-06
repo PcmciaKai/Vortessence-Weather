@@ -3,7 +3,6 @@ package com.vortessence.weather.ui.weather
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,7 +37,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +50,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,9 +59,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -160,16 +165,24 @@ fun WeatherHomeScreen(
     val skyCondition = displayedSnapshot?.current?.condition ?: WeatherCondition.PARTLY_CLOUDY
     val skyIsDay = displayedSnapshot?.current?.isDay ?: true
     val skyPalette = remember(skyCondition, skyIsDay) { skyPaletteFor(skyCondition, skyIsDay) }
-    val topBarContainerColor by animateColorAsState(
-        targetValue = Color.Black.copy(alpha = 0.14f).compositeOver(skyPalette.top),
-        label = "topBarContainerColor",
-    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         StylizedWeatherBackground(
             condition = skyCondition,
             isDay = skyIsDay,
             reducedMotion = state.settings.reducedMotion,
+        )
+
+        // Seamless soft top readability gradient (no hard seam)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent),
+                    ),
+                ),
         )
 
         Scaffold(
@@ -180,7 +193,6 @@ fun WeatherHomeScreen(
                     isPreview = previewPlace != null,
                     pageCount = if (previewPlace == null) homePlaces.size else 0,
                     currentPage = pagerState.currentPage,
-                    containerColor = topBarContainerColor,
                     contentColor = skyPalette.onSkyPrimary,
                     onClosePreview = onClearPreview,
                     onOpenLocations = onOpenLocations,
@@ -258,92 +270,78 @@ private fun WeatherTopOverlayBar(
     isPreview: Boolean,
     pageCount: Int,
     currentPage: Int,
-    containerColor: Color,
     contentColor: Color,
     onClosePreview: () -> Unit,
     onOpenLocations: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = containerColor,
-        contentColor = contentColor,
-        shadowElevation = 3.dp,
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isPreview) {
-                    IconButton(onClick = onClosePreview) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close preview", tint = contentColor)
-                    }
-                } else {
-                    IconButton(onClick = onOpenLocations) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search & Locations", tint = contentColor)
-                    }
-                }
+        if (isPreview) {
+            IconButton(onClick = onClosePreview) {
+                Icon(Icons.Filled.Close, contentDescription = "Close preview", tint = contentColor)
+            }
+        } else {
+            IconButton(onClick = onOpenLocations) {
+                Icon(Icons.Filled.Search, contentDescription = "Search & Locations", tint = contentColor)
+            }
+        }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (place?.isCurrentLocation == true) {
-                            Icon(
-                                imageVector = Icons.Filled.LocationOn,
-                                contentDescription = "Current location",
-                                tint = contentColor,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        } else if (place?.isFixedPrimary == true) {
-                            Icon(
-                                imageVector = Icons.Filled.Place,
-                                contentDescription = "Pinned location",
-                                tint = contentColor,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        Text(
-                            text = place?.name ?: "Weather",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = contentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (place?.isCurrentLocation == true) {
+                    Icon(
+                        imageVector = Icons.Filled.LocationOn,
+                        contentDescription = "Current location",
+                        tint = contentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else if (place?.isFixedPrimary == true) {
+                    Icon(
+                        imageVector = Icons.Filled.Place,
+                        contentDescription = "Pinned location",
+                        tint = contentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = place?.name ?: "Weather",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (pageCount > 1) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    repeat(pageCount) { idx ->
+                        Box(
+                            modifier = Modifier
+                                .size(if (idx == currentPage) 7.dp else 5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (idx == currentPage) contentColor else contentColor.copy(alpha = 0.4f),
+                                ),
                         )
                     }
-                    if (pageCount > 1) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            repeat(pageCount) { idx ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (idx == currentPage) 7.dp else 5.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (idx == currentPage) contentColor else contentColor.copy(alpha = 0.4f),
-                                        ),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = contentColor)
                 }
             }
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = contentColor.copy(alpha = 0.14f),
-            )
+        }
+
+        IconButton(onClick = onOpenSettings) {
+            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = contentColor)
         }
     }
 }
@@ -456,8 +454,39 @@ private fun WeatherPlacePage(
                     )
                 }
 
+                val listState = rememberLazyListState()
+                val density = LocalDensity.current
+                val fadeHeightPx = with(density) { 24.dp.toPx() }
+                val topFadeFraction by remember(fadeHeightPx) {
+                    derivedStateOf {
+                        when {
+                            listState.firstVisibleItemIndex > 0 -> 1f
+                            fadeHeightPx <= 0f -> 0f
+                            else -> (listState.firstVisibleItemScrollOffset / fadeHeightPx).coerceIn(0f, 1f)
+                        }
+                    }
+                }
+
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val activeFadePx = fadeHeightPx * topFadeFraction
+                            if ((activeFadePx > 0.5f) && (size.height > 1f)) {
+                                val stop = (activeFadePx / size.height).coerceIn(0.001f, 0.25f)
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        stop to Color.Black,
+                                        1f to Color.Black,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        },
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
