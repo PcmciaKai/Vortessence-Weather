@@ -15,10 +15,12 @@ import com.vortessence.weather.data.geocoding.OpenMeteoGeocodingClient
 import com.vortessence.weather.data.provider.WeatherProvider
 import com.vortessence.weather.data.warnings.WarningService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import java.time.Instant
 
 sealed interface WeatherLoadResult {
@@ -57,7 +59,8 @@ class WeatherRepository(
 
     suspend fun getSavedPlaces(): List<WeatherPlace> = database.getSavedPlaces()
 
-    suspend fun searchPlaces(query: String): List<WeatherPlace> = geocodingClient.search(query)
+    suspend fun searchPlaces(query: String): List<WeatherPlace> =
+        withContext(Dispatchers.Default) { geocodingClient.search(query) }
 
     suspend fun savePlace(place: WeatherPlace) {
         val existing = database.getSavedPlaces()
@@ -122,18 +125,45 @@ class WeatherRepository(
         }
     }
 
+    /**
+     * Fast local cache lookup so the UI can render cached weather immediately on cold start
+     * (stale-while-revalidate) while fresh network data is fetched in the background.
+     */
+    suspend fun getCachedWeather(place: WeatherPlace): WeatherLoadResult.Success? =
+        withContext(Dispatchers.Default) {
+            val settings = settingsRepository.getCurrentSettings()
+            val nowEpochSec = Instant.now().epochSecond
+            val cacheKey = buildCacheKey(place.id, settings)
+            val exact = database.getSnapshot(cacheKey)
+            val cached = exact
+                ?: database.getLatestSnapshotForPlace(place.id)
+                ?: return@withContext null
+            val isExpired = (exact == null) || cached.isExpired(nowEpochSec)
+            WeatherLoadResult.Success(
+                snapshot = cached.snapshot,
+                fromCache = true,
+                isStale = isExpired,
+            )
+        }
+
     suspend fun getWeather(
         place: WeatherPlace,
         forceRefresh: Boolean = false,
         persistToCache: Boolean = true,
-    ): WeatherLoadResult {
+        skipFreshCacheCheck: Boolean = false,
+        cachedFallback: WeatherSnapshot? = null,
+    ): WeatherLoadResult = withContext(Dispatchers.Default) {
         val settings = settingsRepository.getCurrentSettings()
         val nowEpochSec = Instant.now().epochSecond
         val cacheKey = buildCacheKey(place.id, settings)
 
-        val cached = if (persistToCache) database.getSnapshot(cacheKey) else null
+        val cached = if (persistToCache && !forceRefresh && !skipFreshCacheCheck) {
+            database.getSnapshot(cacheKey)
+        } else {
+            null
+        }
         if (!forceRefresh && cached != null && !cached.isExpired(nowEpochSec)) {
-            return WeatherLoadResult.Success(
+            return@withContext WeatherLoadResult.Success(
                 snapshot = cached.snapshot,
                 fromCache = true,
                 isStale = false,
@@ -192,14 +222,17 @@ class WeatherRepository(
         }
 
         if (forecasts.isEmpty()) {
-            val fallbackCached = cached ?: if (persistToCache) {
-                database.getLatestSnapshotForPlace(place.id)
-            } else {
-                null
-            }
-            return if (fallbackCached != null) {
+            val fallbackSnapshot = cached?.snapshot
+                ?: cachedFallback
+                ?: if (persistToCache) {
+                    database.getSnapshot(cacheKey)?.snapshot
+                        ?: database.getLatestSnapshotForPlace(place.id)?.snapshot
+                } else {
+                    null
+                }
+            return@withContext if (fallbackSnapshot != null) {
                 WeatherLoadResult.Success(
-                    snapshot = fallbackCached.snapshot,
+                    snapshot = fallbackSnapshot,
                     fromCache = true,
                     isStale = true,
                     warningNote = "Offline or provider unavailable — showing cached forecast.",
@@ -234,7 +267,7 @@ class WeatherRepository(
             null
         }
 
-        return WeatherLoadResult.Success(
+        WeatherLoadResult.Success(
             snapshot = snapshot,
             fromCache = false,
             isStale = false,

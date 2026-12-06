@@ -34,6 +34,7 @@ import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
 import kotlinx.coroutines.CancellationException
+import java.util.Locale
 
 /**
  * Compact static (non-moving) rain radar card displayed on the home screen.
@@ -53,6 +54,8 @@ fun RadarPreviewCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     refreshKey: Long = 0L,
+    use24HourOverride: Boolean? = null,
+    localeOverride: Locale? = null,
 ) {
     var timeline by remember(radarClient) { mutableStateOf(radarClient?.peekCachedTimeline()) }
 
@@ -72,9 +75,11 @@ fun RadarPreviewCard(
     }
 
     val latestFrame = timeline?.latestObservedFrame
-    val context = LocalContext.current
-    val locale = LocalLocale.current.platformLocale
-    val use24Hour = remember(units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    val locale = localeOverride ?: LocalLocale.current.platformLocale
+    val use24Hour = use24HourOverride ?: run {
+        val context = LocalContext.current
+        remember(context, units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    }
     val darkBasemap = isSystemInDarkTheme()
 
     Card(

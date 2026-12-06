@@ -54,7 +54,7 @@ object WeightedEnsembleCombiner {
             ?: zone.rules.getOffset(Instant.ofEpochSecond(nowEpochSec)).totalSeconds
 
         val todayLocalDate = Instant.ofEpochSecond(nowEpochSec).atZone(zone).toLocalDate().toString()
-        val combinedHourly = combineHourly(forecasts, effectiveWeights)
+        val combinedHourly = combineHourly(forecasts, effectiveWeights, nowEpochSec)
         val combinedDaily = combineDaily(forecasts, effectiveWeights, minLocalDateIso = todayLocalDate)
         val combinedCurrent = combineCurrent(
             forecasts = forecasts,
@@ -239,11 +239,15 @@ object WeightedEnsembleCombiner {
     private fun combineHourly(
         forecasts: List<ProviderForecast>,
         weights: Map<WeatherProviderId, Double>,
+        nowEpochSec: Long,
     ): List<HourlyPoint> {
+        val minHourlyEpoch = nowEpochSec - HOURLY_PAST_WINDOW_SEC
+        val maxHourlyEpoch = nowEpochSec + HOURLY_FUTURE_WINDOW_SEC
         val byHourBucket = sortedMapOf<Long, MutableList<Pair<WeatherProviderId, RawHourlyPoint>>>()
         for (forecast in forecasts) {
             for (point in forecast.hourly) {
                 val bucket = Math.floorDiv(point.epochSec, 3600L) * 3600L
+                if (bucket < minHourlyEpoch || bucket > maxHourlyEpoch) continue
                 val list = byHourBucket.getOrPut(bucket) { mutableListOf() }
                 // Avoid duplicate timestamps from the same provider in one hour bucket
                 if (list.none { it.first == forecast.providerId }) {
@@ -480,4 +484,8 @@ object WeightedEnsembleCombiner {
         }
         return trueWeight >= falseWeight
     }
+
+    // UI shows up to 48h + ±3h pressure tendency + 24h stale-cache buffer (avoids storing 240h)
+    private const val HOURLY_PAST_WINDOW_SEC = 6L * 3600L
+    private const val HOURLY_FUTURE_WINDOW_SEC = 72L * 3600L
 }

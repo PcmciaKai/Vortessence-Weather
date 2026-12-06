@@ -93,7 +93,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // 1. Multi-Provider Ensemble & Weights (condensed single-row list with inline weight pills)
-            item(key = "providers") {
+            item(key = "providers", contentType = "settings_providers") {
                 SettingsSectionCard(
                     title = "Weather Data Providers & Weights",
                     subtitle = "Regional sources only run inside their coverage area. Tap a weight pill to cycle (0.5×–3×).",
@@ -148,7 +148,7 @@ fun SettingsScreen(
             }
 
             // 2. Regional Weather Warnings Priority
-            item(key = "warnings") {
+            item(key = "warnings", contentType = "settings_warnings") {
                 SettingsSectionCard(
                     title = "Weather Warnings Source",
                     subtitle = "Automatic selects DWD (Germany), NOAA/NWS (US), or MeteoAlarm (Europe) based on the viewed location.",
@@ -181,7 +181,7 @@ fun SettingsScreen(
             }
 
             // 3. Units
-            item(key = "units") {
+            item(key = "units", contentType = "settings_units") {
                 SettingsSectionCard(title = "Units") {
                     UnitChipGroup(
                         label = "Temperature",
@@ -235,7 +235,7 @@ fun SettingsScreen(
             }
 
             // 4. Performance, Motion & Background Refresh
-            item(key = "performance") {
+            item(key = "performance", contentType = "settings_performance") {
                 SettingsSectionCard(title = "Efficiency & Background Sync") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

@@ -1,6 +1,5 @@
 package com.vortessence.weather.ui.weather.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -29,6 +28,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -42,6 +42,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +57,16 @@ import com.vortessence.weather.core.model.UnitPreferences
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val DailyCursorDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+private val DailySecondaryDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
+private val DailyCurveStroke = Stroke(4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val DailySecondaryCurveStroke = Stroke(
+    width = 3f,
+    cap = StrokeCap.Round,
+    join = StrokeJoin.Round,
+    pathEffect = DailySecondaryDashEffect,
+)
 
 enum class DailyMetricTab(val label: String) {
     TEMPERATURE("Temp"),
@@ -78,6 +89,7 @@ fun DailyForecastCard(
     contentColor: Color,
     secondaryContentColor: Color,
     modifier: Modifier = Modifier,
+    localeOverride: Locale? = null,
 ) {
     if (daily.isEmpty()) return
 
@@ -97,7 +109,7 @@ fun DailyForecastCard(
     val clampedIndex = selectedIndex.coerceIn(0, daily.lastIndex)
     val selectedDay = daily[clampedIndex]
     val haptics = LocalHapticFeedback.current
-    val locale = LocalLocale.current.platformLocale
+    val locale = localeOverride ?: LocalLocale.current.platformLocale
 
     val selectDay: (Int) -> Unit = { newIdx ->
         val safe = newIdx.coerceIn(0, daily.lastIndex)
@@ -469,6 +481,35 @@ private fun DailyAxisAndIconStrip(
     }
 }
 
+private class CachedDailyTempPoint(
+    val cx: Float,
+    val hiY: Float,
+    val loY: Float,
+    val hiNormal: TextLayoutResult,
+    val hiActive: TextLayoutResult,
+    val hiNormalPos: Offset,
+    val hiActivePos: Offset,
+    val loNormal: TextLayoutResult,
+    val loActive: TextLayoutResult,
+    val loNormalPos: Offset,
+    val loActivePos: Offset,
+)
+
+private class CachedDailySinglePoint(
+    val idx: Int,
+    val cx: Float,
+    val cy: Float,
+    val pointColor: Color,
+    val secY: Float?,
+    val normalLabel: TextLayoutResult,
+    val activeLabel: TextLayoutResult,
+    val normalPos: Offset,
+    val activePos: Offset,
+    val gustLabel: TextLayoutResult?,
+    val gustNormalPos: Offset?,
+    val gustActivePos: Offset?,
+)
+
 @Composable
 private fun DailyChartCanvas(
     daily: List<DailyPoint>,
@@ -487,361 +528,457 @@ private fun DailyChartCanvas(
     val count = daily.size
     val textMeasurer = rememberTextMeasurer()
     val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    // Read selectedIndex ONLY inside onDrawBehind so scrubbing reuses cached paths & text layouts
+    val latestSelectedIndex = rememberUpdatedState(selectedIndex)
 
-    Canvas(
-        modifier = modifier.pointerInput(count) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val startX = down.position.x
-                val startY = down.position.y
-                var lockedHorizontal = false
+    Spacer(
+        modifier = modifier
+            .pointerInput(count) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    var lockedHorizontal = false
 
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull() ?: break
-                    if (!change.pressed) {
-                        latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), count))
-                        break
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) {
+                            latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), count))
+                            break
+                        }
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (!lockedHorizontal) {
+                            val slop = viewConfiguration.touchSlop * 0.6f
+                            if ((abs(dx) > slop) || (abs(dy) > slop)) {
+                                if (abs(dx) >= abs(dy)) {
+                                    lockedHorizontal = true
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                        if (lockedHorizontal) {
+                            change.consume()
+                            latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), count))
+                        }
                     }
-                    val dx = change.position.x - startX
-                    val dy = change.position.y - startY
-                    if (!lockedHorizontal) {
-                        val slop = viewConfiguration.touchSlop * 0.6f
-                        if ((abs(dx) > slop) || (abs(dy) > slop)) {
-                            if (abs(dx) >= abs(dy)) {
-                                lockedHorizontal = true
+                }
+            }
+            .drawWithCache {
+                if (count == 0) {
+                    return@drawWithCache onDrawBehind {}
+                }
+                val gridPadH = 4.dp.toPx()
+                val axisTopY = 8.dp.toPx()
+                val axisBottomY = size.height - 4.dp.toPx()
+                val curveTop = 22.dp.toPx()
+                val hasBottomCurveLabels = (tab == DailyMetricTab.TEMPERATURE) || (tab == DailyMetricTab.WIND)
+                val curveBottom = (if (hasBottomCurveLabels) axisBottomY - 19.dp.toPx() else axisBottomY - 2.dp.toPx())
+                    .coerceAtLeast(curveTop + 1f)
+                val curveH = (curveBottom - curveTop).coerceAtLeast(1f)
+                val axisH = (axisBottomY - axisTopY).coerceAtLeast(1f)
+                val xCoords = FloatArray(count) { idx -> ((idx + 0.5f) / count.toFloat()) * size.width }
+                val labelFontSize = if (count >= 9) 8.5.sp else 9.5.sp
+                val activeFontSize = if (count >= 9) 9.5.sp else 10.5.sp
+                val cursorColor = indicatorColor.copy(alpha = 0.45f)
+
+                if (tab == DailyMetricTab.TEMPERATURE) {
+                    var lo = Double.POSITIVE_INFINITY
+                    var hi = Double.NEGATIVE_INFINITY
+                    for (i in 0 until count) {
+                        val d = daily[i]
+                        if (d.temperatureMinC.min < lo) lo = d.temperatureMinC.min
+                        if (d.temperatureMaxC.max > hi) hi = d.temperatureMaxC.max
+                    }
+                    val minVal = (if (lo.isFinite()) lo else 0.0) - 1.0
+                    val maxVal = (if (hi.isFinite()) hi else 10.0) + 1.0
+                    val span = (maxVal - minVal).coerceAtLeast(2.0)
+
+                    fun yFor(v: Double): Float {
+                        val norm = ((v - minVal) / span).coerceIn(0.0, 1.0)
+                        return curveTop + curveH * (1f - norm.toFloat())
+                    }
+
+                    val highBand = if ((count >= 2) && daily.any { it.temperatureMaxC.hasSpread }) {
+                        Path().apply {
+                            moveTo(xCoords[0], yFor(daily[0].temperatureMaxC.max))
+                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.max))
+                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.min))
+                            close()
+                        }
+                    } else null
+
+                    val lowBand = if ((count >= 2) && daily.any { it.temperatureMinC.hasSpread }) {
+                        Path().apply {
+                            moveTo(xCoords[0], yFor(daily[0].temperatureMinC.max))
+                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.max))
+                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.min))
+                            close()
+                        }
+                    } else null
+
+                    val highPath = if (count >= 2) {
+                        Path().apply {
+                            moveTo(xCoords[0], yFor(daily[0].temperatureMaxC.weightedMean))
+                            for (i in 1 until count) {
+                                val x0 = xCoords[i - 1]
+                                val y0 = yFor(daily[i - 1].temperatureMaxC.weightedMean)
+                                val x1 = xCoords[i]
+                                val y1 = yFor(daily[i].temperatureMaxC.weightedMean)
+                                val cx = (x0 + x1) * 0.5f
+                                cubicTo(cx, y0, cx, y1, x1, y1)
+                            }
+                        }
+                    } else null
+
+                    val lowPath = if (count >= 2) {
+                        Path().apply {
+                            moveTo(xCoords[0], yFor(daily[0].temperatureMinC.weightedMean))
+                            for (i in 1 until count) {
+                                val x0 = xCoords[i - 1]
+                                val y0 = yFor(daily[i - 1].temperatureMinC.weightedMean)
+                                val x1 = xCoords[i]
+                                val y1 = yFor(daily[i].temperatureMinC.weightedMean)
+                                val cx = (x0 + x1) * 0.5f
+                                cubicTo(cx, y0, cx, y1, x1, y1)
+                            }
+                        }
+                    } else null
+
+                    val normalHiStyle = TextStyle(color = highColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)
+                    val activeHiStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
+                    val normalLoStyle = TextStyle(color = lowColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)
+                    val activeLoStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
+                    val dp5 = 5.dp.toPx()
+
+                    val cachedPoints = List(count) { i ->
+                        val day = daily[i]
+                        val cx = xCoords[i]
+                        val hiY = yFor(day.temperatureMaxC.weightedMean)
+                        val loY = yFor(day.temperatureMinC.weightedMean)
+                        val hiStr = UnitFormatter.formatTemperature(day.temperatureMaxC.weightedMean, units.temperature)
+                        val loStr = UnitFormatter.formatTemperature(day.temperatureMinC.weightedMean, units.temperature)
+                        val hiN = textMeasurer.measure(hiStr, normalHiStyle)
+                        val hiA = textMeasurer.measure(hiStr, activeHiStyle)
+                        val loN = textMeasurer.measure(loStr, normalLoStyle)
+                        val loA = textMeasurer.measure(loStr, activeLoStyle)
+
+                        CachedDailyTempPoint(
+                            cx = cx,
+                            hiY = hiY,
+                            loY = loY,
+                            hiNormal = hiN,
+                            hiActive = hiA,
+                            hiNormalPos = Offset(
+                                (cx - hiN.size.width * 0.5f).coerceIn(1f, (size.width - hiN.size.width - 1f).coerceAtLeast(1f)),
+                                (hiY - hiN.size.height - dp5).coerceAtLeast(0f),
+                            ),
+                            hiActivePos = Offset(
+                                (cx - hiA.size.width * 0.5f).coerceIn(1f, (size.width - hiA.size.width - 1f).coerceAtLeast(1f)),
+                                (hiY - hiA.size.height - dp5).coerceAtLeast(0f),
+                            ),
+                            loNormal = loN,
+                            loActive = loA,
+                            loNormalPos = Offset(
+                                (cx - loN.size.width * 0.5f).coerceIn(1f, (size.width - loN.size.width - 1f).coerceAtLeast(1f)),
+                                (loY + dp5).coerceAtMost((axisBottomY - loN.size.height - 1f).coerceAtLeast(0f)),
+                            ),
+                            loActivePos = Offset(
+                                (cx - loA.size.width * 0.5f).coerceIn(1f, (size.width - loA.size.width - 1f).coerceAtLeast(1f)),
+                                (loY + dp5).coerceAtMost((axisBottomY - loA.size.height - 1f).coerceAtLeast(0f)),
+                            ),
+                        )
+                    }
+
+                    val highBandColor = highColor.copy(alpha = 0.22f)
+                    val lowBandColor = lowColor.copy(alpha = 0.22f)
+                    val highGlowColor = highColor.copy(alpha = 0.30f)
+                    val lowGlowColor = lowColor.copy(alpha = 0.30f)
+
+                    return@drawWithCache onDrawBehind {
+                        val activeIdx = latestSelectedIndex.value.coerceIn(0, count - 1)
+                        for (step in 0..2) {
+                            val y = axisTopY + axisH * (step / 2f)
+                            drawLine(gridColor, Offset(gridPadH, y), Offset(size.width - gridPadH, y), 1.2f)
+                        }
+                        val selX = xCoords[activeIdx]
+                        drawLine(
+                            color = cursorColor,
+                            start = Offset(selX, axisTopY),
+                            end = Offset(selX, axisBottomY),
+                            strokeWidth = 2f,
+                            pathEffect = DailyCursorDashEffect,
+                        )
+                        if (highBand != null) drawPath(highBand, highBandColor)
+                        if (lowBand != null) drawPath(lowBand, lowBandColor)
+                        if (highPath != null) drawPath(highPath, highColor, style = DailyCurveStroke)
+                        if (lowPath != null) drawPath(lowPath, lowColor, style = DailyCurveStroke)
+
+                        for (i in cachedPoints.indices) {
+                            val pt = cachedPoints[i]
+                            val isSelected = i == activeIdx
+                            if (isSelected) {
+                                drawCircle(highGlowColor, 11f, Offset(pt.cx, pt.hiY))
+                                drawCircle(indicatorColor, 5f, Offset(pt.cx, pt.hiY))
+                                drawCircle(lowGlowColor, 11f, Offset(pt.cx, pt.loY))
+                                drawCircle(indicatorColor, 5f, Offset(pt.cx, pt.loY))
+                                drawText(pt.hiActive, topLeft = pt.hiActivePos)
+                                drawText(pt.loActive, topLeft = pt.loActivePos)
                             } else {
-                                break
+                                drawCircle(highColor, 3.8f, Offset(pt.cx, pt.hiY))
+                                drawCircle(lowColor, 3.8f, Offset(pt.cx, pt.loY))
+                                drawText(pt.hiNormal, topLeft = pt.hiNormalPos)
+                                drawText(pt.loNormal, topLeft = pt.loNormalPos)
                             }
                         }
                     }
-                    if (lockedHorizontal) {
-                        change.consume()
-                        latestOnSelect(dailyXToIndex(change.position.x, size.width.toFloat(), count))
-                    }
-                }
-            }
-        },
-    ) {
-        if (count == 0) return@Canvas
-        val gridPadH = 4.dp.toPx()
-        val axisTopY = 8.dp.toPx()
-        val axisBottomY = size.height - 4.dp.toPx()
-        val curveTop = 22.dp.toPx()
-        val hasBottomCurveLabels = (tab == DailyMetricTab.TEMPERATURE) || (tab == DailyMetricTab.WIND)
-        val curveBottom = (if (hasBottomCurveLabels) axisBottomY - 19.dp.toPx() else axisBottomY - 2.dp.toPx())
-            .coerceAtLeast(curveTop + 1f)
-        val curveH = (curveBottom - curveTop).coerceAtLeast(1f)
-        val axisH = (axisBottomY - axisTopY).coerceAtLeast(1f)
-
-        // Subtle horizontal grid lines with bottom x-axis tightly aligned to the day labels below
-        for (step in 0..2) {
-            val y = axisTopY + axisH * (step / 2f)
-            drawLine(gridColor, Offset(gridPadH, y), Offset(size.width - gridPadH, y), 1.2f)
-        }
-
-        // Column-centered X aligns every data point directly above its equal-width day column below
-        fun xFor(index: Int): Float = ((index + 0.5f) / count.toFloat()) * size.width
-
-        // Vertical scrub line for selected day
-        val selX = xFor(selectedIndex)
-        drawLine(
-            color = indicatorColor.copy(alpha = 0.45f),
-            start = Offset(selX, axisTopY),
-            end = Offset(selX, axisBottomY),
-            strokeWidth = 2f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-        )
-
-        val labelFontSize = if (count >= 9) 8.5.sp else 9.5.sp
-        val activeFontSize = if (count >= 9) 9.5.sp else 10.5.sp
-
-        if (tab == DailyMetricTab.TEMPERATURE) {
-            val allVals = daily.flatMap {
-                listOf(it.temperatureMinC.min, it.temperatureMaxC.max)
-            }
-            val minVal = (allVals.minOrNull() ?: 0.0) - 1.0
-            val maxVal = (allVals.maxOrNull() ?: 10.0) + 1.0
-            val span = (maxVal - minVal).coerceAtLeast(2.0)
-
-            fun yFor(v: Double): Float {
-                val norm = ((v - minVal) / span).coerceIn(0.0, 1.0)
-                return curveTop + curveH * (1f - norm.toFloat())
-            }
-
-            if (count >= 2) {
-                if (daily.any { it.temperatureMaxC.hasSpread }) {
-                    val band = Path().apply {
-                        moveTo(xFor(0), yFor(daily[0].temperatureMaxC.max))
-                        for (i in 1 until count) lineTo(xFor(i), yFor(daily[i].temperatureMaxC.max))
-                        for (i in count - 1 downTo 0) lineTo(xFor(i), yFor(daily[i].temperatureMaxC.min))
-                        close()
-                    }
-                    drawPath(band, highColor.copy(alpha = 0.22f))
-                }
-                if (daily.any { it.temperatureMinC.hasSpread }) {
-                    val band = Path().apply {
-                        moveTo(xFor(0), yFor(daily[0].temperatureMinC.max))
-                        for (i in 1 until count) lineTo(xFor(i), yFor(daily[i].temperatureMinC.max))
-                        for (i in count - 1 downTo 0) lineTo(xFor(i), yFor(daily[i].temperatureMinC.min))
-                        close()
-                    }
-                    drawPath(band, lowColor.copy(alpha = 0.22f))
                 }
 
-                val highPath = Path().apply {
-                    moveTo(xFor(0), yFor(daily[0].temperatureMaxC.weightedMean))
-                    for (i in 1 until count) {
-                        val x0 = xFor(i - 1)
-                        val y0 = yFor(daily[i - 1].temperatureMaxC.weightedMean)
-                        val x1 = xFor(i)
-                        val y1 = yFor(daily[i].temperatureMaxC.weightedMean)
-                        val cx = (x0 + x1) * 0.5f
-                        cubicTo(cx, y0, cx, y1, x1, y1)
-                    }
-                }
-                drawPath(highPath, highColor, style = Stroke(4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-
-                val lowPath = Path().apply {
-                    moveTo(xFor(0), yFor(daily[0].temperatureMinC.weightedMean))
-                    for (i in 1 until count) {
-                        val x0 = xFor(i - 1)
-                        val y0 = yFor(daily[i - 1].temperatureMinC.weightedMean)
-                        val x1 = xFor(i)
-                        val y1 = yFor(daily[i].temperatureMinC.weightedMean)
-                        val cx = (x0 + x1) * 0.5f
-                        cubicTo(cx, y0, cx, y1, x1, y1)
-                    }
-                }
-                drawPath(lowPath, lowColor, style = Stroke(4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-
-            val normalHiStyle = TextStyle(color = highColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)
-            val activeHiStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
-            val normalLoStyle = TextStyle(color = lowColor, fontSize = labelFontSize, fontWeight = FontWeight.Medium)
-            val activeLoStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
-
-            for (i in 0 until count) {
-                val day = daily[i]
-                val cx = xFor(i)
-                val hiY = yFor(day.temperatureMaxC.weightedMean)
-                val loY = yFor(day.temperatureMinC.weightedMean)
-                val isSelected = i == selectedIndex
-
-                if (isSelected) {
-                    drawCircle(highColor.copy(alpha = 0.30f), 11f, Offset(cx, hiY))
-                    drawCircle(indicatorColor, 5f, Offset(cx, hiY))
-                    drawCircle(lowColor.copy(alpha = 0.30f), 11f, Offset(cx, loY))
-                    drawCircle(indicatorColor, 5f, Offset(cx, loY))
+                // Single-metric daily modes: Precipitation (% + total bars), Wind (max + gusts), UV (max index)
+                val ensembles: List<EnsembleValue?> = daily.map { dailyEnsembleForTab(it, tab) }
+                val secondaryValues: List<Double?> = if (tab == DailyMetricTab.WIND) {
+                    daily.map { it.windGustMaxKmh?.weightedMean }
                 } else {
-                    drawCircle(highColor, 3.8f, Offset(cx, hiY))
-                    drawCircle(lowColor, 3.8f, Offset(cx, loY))
+                    List(count) { null }
                 }
 
-                val hiStr = UnitFormatter.formatTemperature(day.temperatureMaxC.weightedMean, units.temperature)
-                val loStr = UnitFormatter.formatTemperature(day.temperatureMinC.weightedMean, units.temperature)
-
-                val hiMeasured = textMeasurer.measure(hiStr, if (isSelected) activeHiStyle else normalHiStyle)
-                val hiTextX = (cx - hiMeasured.size.width * 0.5f)
-                    .coerceIn(1f, (size.width - hiMeasured.size.width - 1f).coerceAtLeast(1f))
-                val hiTextY = (hiY - hiMeasured.size.height - 5.dp.toPx()).coerceAtLeast(0f)
-                drawText(hiMeasured, topLeft = Offset(hiTextX, hiTextY))
-
-                val loMeasured = textMeasurer.measure(loStr, if (isSelected) activeLoStyle else normalLoStyle)
-                val loTextX = (cx - loMeasured.size.width * 0.5f)
-                    .coerceIn(1f, (size.width - loMeasured.size.width - 1f).coerceAtLeast(1f))
-                val loTextY = (loY + 5.dp.toPx())
-                    .coerceAtMost((axisBottomY - loMeasured.size.height - 1f).coerceAtLeast(0f))
-                drawText(loMeasured, topLeft = Offset(loTextX, loTextY))
-            }
-            return@Canvas
-        }
-
-        // Single-metric daily modes: Precipitation (% + total bars), Wind (max + gusts), UV (max index)
-        val ensembles: List<EnsembleValue?> = daily.map { dailyEnsembleForTab(it, tab) }
-        val secondaryValues: List<Double?> = if (tab == DailyMetricTab.WIND) {
-            daily.map { it.windGustMaxKmh?.weightedMean }
-        } else {
-            List(count) { null }
-        }
-
-        val allValues = buildList {
-            for (ev in ensembles) {
-                if (ev != null) {
-                    add(ev.min)
-                    add(ev.max)
-                    add(ev.weightedMean)
+                var maxRaw = Double.NEGATIVE_INFINITY
+                for (i in 0 until count) {
+                    val ev = ensembles[i]
+                    if (ev != null) {
+                        if (ev.max > maxRaw) maxRaw = ev.max
+                        if (ev.weightedMean > maxRaw) maxRaw = ev.weightedMean
+                    }
+                    val sv = secondaryValues[i]
+                    if ((sv != null) && sv.isFinite() && (sv > maxRaw)) maxRaw = sv
                 }
-            }
-            for (sv in secondaryValues) {
-                if ((sv != null) && sv.isFinite()) add(sv)
-            }
-        }
 
-        val (minYVal, maxYVal) = when (tab) {
-            DailyMetricTab.PRECIPITATION -> 0.0 to 100.0
-            DailyMetricTab.UV -> 0.0 to maxOf(11.0, (allValues.maxOrNull() ?: 6.0) * 1.15)
-            DailyMetricTab.WIND -> {
-                val hi = (allValues.maxOrNull() ?: 20.0).coerceAtLeast(10.0)
-                0.0 to (hi * 1.15)
-            }
-            DailyMetricTab.TEMPERATURE -> 0.0 to 1.0
-        }
+                val (minYVal, maxYVal) = when (tab) {
+                    DailyMetricTab.PRECIPITATION -> 0.0 to 100.0
+                    DailyMetricTab.UV -> 0.0 to maxOf(11.0, (if (maxRaw.isFinite()) maxRaw else 6.0) * 1.15)
+                    DailyMetricTab.WIND -> {
+                        val hi = (if (maxRaw.isFinite()) maxRaw else 20.0).coerceAtLeast(10.0)
+                        0.0 to (hi * 1.15)
+                    }
+                    DailyMetricTab.TEMPERATURE -> 0.0 to 1.0
+                }
+                val ySpan = (maxYVal - minYVal).coerceAtLeast(1e-6)
+                fun yFor(v: Double): Float {
+                    val norm = ((v - minYVal) / ySpan).coerceIn(0.0, 1.0)
+                    return curveTop + curveH * (1f - norm.toFloat())
+                }
 
-        fun yFor(v: Double): Float {
-            val norm = ((v - minYVal) / (maxYVal - minYVal).coerceAtLeast(1e-6)).coerceIn(0.0, 1.0)
-            return curveTop + curveH * (1f - norm.toFloat())
-        }
+                val colW = size.width / count.coerceAtLeast(1).toFloat()
+                val barWidth = (colW * 0.42f).coerceIn(6f, 24f)
+                val barCorner = CornerRadius(barWidth * 0.4f, barWidth * 0.4f)
+                val precipBarHeights = if (tab == DailyMetricTab.PRECIPITATION) {
+                    val maxMm = daily.asSequence()
+                        .mapNotNull { it.precipitationSumMm?.weightedMean }
+                        .maxOrNull()?.coerceAtLeast(5.0) ?: 5.0
+                    FloatArray(count) { idx ->
+                        val mm = daily[idx].precipitationSumMm?.weightedMean?.coerceAtLeast(0.0) ?: 0.0
+                        if (mm > 0.05) {
+                            ((mm / maxMm).coerceIn(0.0, 1.0) * axisH * 0.78).toFloat().coerceAtLeast(5f)
+                        } else {
+                            0f
+                        }
+                    }
+                } else {
+                    null
+                }
 
-        // Precipitation total bars (mm/in) rendered behind the probability curve
-        if (tab == DailyMetricTab.PRECIPITATION) {
-            val maxMm = daily.asSequence()
-                .mapNotNull { it.precipitationSumMm?.weightedMean }
-                .maxOrNull()?.coerceAtLeast(5.0) ?: 5.0
-            val colW = size.width / count.coerceAtLeast(1).toFloat()
-            val barWidth = (colW * 0.42f).coerceIn(6f, 24f)
-            daily.forEachIndexed { idx, day ->
-                val mm = day.precipitationSumMm?.weightedMean?.coerceAtLeast(0.0) ?: 0.0
-                if (mm > 0.05) {
-                    val barH = ((mm / maxMm).coerceIn(0.0, 1.0) * axisH * 0.78).toFloat().coerceAtLeast(5f)
-                    val cx = xFor(idx)
-                    drawRoundRect(
-                        color = primaryColor.copy(alpha = if (idx == selectedIndex) 0.68f else 0.34f),
-                        topLeft = Offset(cx - barWidth * 0.5f, axisBottomY - barH),
-                        size = Size(barWidth, barH),
-                        cornerRadius = CornerRadius(barWidth * 0.4f, barWidth * 0.4f),
+                val validIndices = ensembles.indices.filter { ensembles[it] != null }
+                val bandPath = if ((validIndices.size >= 2) && validIndices.any { ensembles[it]!!.hasSpread }) {
+                    Path().apply {
+                        val first = validIndices.first()
+                        moveTo(xCoords[first], yFor(ensembles[first]!!.max))
+                        for (i in 1 until validIndices.size) {
+                            val idx = validIndices[i]
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.max))
+                        }
+                        for (i in validIndices.lastIndex downTo 0) {
+                            val idx = validIndices[i]
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.min))
+                        }
+                        close()
+                    }
+                } else null
+
+                val dashedIndices = secondaryValues.indices.filter { secondaryValues[it] != null }
+                val secPath = if (dashedIndices.size >= 2) {
+                    Path().apply {
+                        val first = dashedIndices.first()
+                        moveTo(xCoords[first], yFor(secondaryValues[first]!!))
+                        for (i in 1 until dashedIndices.size) {
+                            val idx = dashedIndices[i]
+                            lineTo(xCoords[idx], yFor(secondaryValues[idx]!!))
+                        }
+                    }
+                } else null
+
+                val linePath = if (validIndices.size >= 2) {
+                    Path().apply {
+                        val first = validIndices.first()
+                        moveTo(xCoords[first], yFor(ensembles[first]!!.weightedMean))
+                        for (i in 1 until validIndices.size) {
+                            val prevIdx = validIndices[i - 1]
+                            val currIdx = validIndices[i]
+                            val x0 = xCoords[prevIdx]
+                            val y0 = yFor(ensembles[prevIdx]!!.weightedMean)
+                            val x1 = xCoords[currIdx]
+                            val y1 = yFor(ensembles[currIdx]!!.weightedMean)
+                            val cx = (x0 + x1) * 0.5f
+                            cubicTo(cx, y0, cx, y1, x1, y1)
+                        }
+                    }
+                } else null
+
+                val normalStyle = TextStyle(color = indicatorColor.copy(alpha = 0.88f), fontSize = labelFontSize, fontWeight = FontWeight.Medium)
+                val activeStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
+                val secondaryStyle = TextStyle(color = secondaryColor.copy(alpha = 0.90f), fontSize = (labelFontSize.value - 0.5f).sp, fontWeight = FontWeight.Medium)
+                val bottomLimit = (axisBottomY - 1.dp.toPx()).coerceAtLeast(curveTop)
+                val dp1 = 1.dp.toPx()
+                val dp4 = 4.dp.toPx()
+                val dp5 = 5.dp.toPx()
+
+                fun computeSinglePos(
+                    cx: Float,
+                    cy: Float,
+                    secY: Float?,
+                    measured: TextLayoutResult,
+                    gustMeasured: TextLayoutResult?,
+                ): Pair<Offset, Offset?> {
+                    if ((gustMeasured != null) && (secY != null)) {
+                        val gustAbove = secY <= cy
+                        return if (gustAbove) {
+                            val gY = (secY - gustMeasured.size.height - dp4).coerceAtLeast(0f)
+                            val pY = (cy + dp5)
+                                .coerceAtLeast(gY + gustMeasured.size.height + dp1)
+                                .coerceAtMost((bottomLimit - measured.size.height).coerceAtLeast(0f))
+                            val gX = (cx - gustMeasured.size.width * 0.5f)
+                                .coerceIn(1f, (size.width - gustMeasured.size.width - 1f).coerceAtLeast(1f))
+                            val pX = (cx - measured.size.width * 0.5f)
+                                .coerceIn(1f, (size.width - measured.size.width - 1f).coerceAtLeast(1f))
+                            Offset(pX, pY) to Offset(gX, gY)
+                        } else {
+                            val pY = (cy - measured.size.height - dp5).coerceAtLeast(0f)
+                            val gY = (secY + dp4)
+                                .coerceAtLeast(pY + measured.size.height + dp1)
+                                .coerceAtMost((bottomLimit - gustMeasured.size.height).coerceAtLeast(0f))
+                            val pX = (cx - measured.size.width * 0.5f)
+                                .coerceIn(1f, (size.width - measured.size.width - 1f).coerceAtLeast(1f))
+                            val gX = (cx - gustMeasured.size.width * 0.5f)
+                                .coerceIn(1f, (size.width - gustMeasured.size.width - 1f).coerceAtLeast(1f))
+                            Offset(pX, pY) to Offset(gX, gY)
+                        }
+                    }
+                    val textX = (cx - measured.size.width * 0.5f)
+                        .coerceIn(1f, (size.width - measured.size.width - 1f).coerceAtLeast(1f))
+                    val textY = (cy - measured.size.height - dp5).coerceAtLeast(0f)
+                    return Offset(textX, textY) to null
+                }
+
+                val cachedSinglePoints = (0 until count).mapNotNull { i ->
+                    val ev = ensembles.getOrNull(i) ?: return@mapNotNull null
+                    val cx = xCoords[i]
+                    val cy = yFor(ev.weightedMean)
+                    val pointColor = if (tab == DailyMetricTab.UV) uvColor(ev.weightedMean) else primaryColor
+                    val secVal = secondaryValues.getOrNull(i)?.takeIf { it.isFinite() }
+                    val secY = secVal?.let { yFor(it) }
+                    val valueStr = formatDailyCompactGraphValue(ev.weightedMean, tab, units)
+                    val normalM = textMeasurer.measure(valueStr, normalStyle)
+                    val activeM = textMeasurer.measure(valueStr, activeStyle)
+                    val gustM = secVal?.let { textMeasurer.measure(formatDailyCompactGraphValue(it, tab, units), secondaryStyle) }
+                    val (normPos, gustNormPos) = computeSinglePos(cx, cy, secY, normalM, gustM)
+                    val (actPos, gustActPos) = computeSinglePos(cx, cy, secY, activeM, gustM)
+                    CachedDailySinglePoint(
+                        idx = i,
+                        cx = cx,
+                        cy = cy,
+                        pointColor = pointColor,
+                        secY = secY,
+                        normalLabel = normalM,
+                        activeLabel = activeM,
+                        normalPos = normPos,
+                        activePos = actPos,
+                        gustLabel = gustM,
+                        gustNormalPos = gustNormPos,
+                        gustActivePos = gustActPos,
                     )
                 }
-            }
-        }
 
-        // Provider uncertainty band
-        val validIndices = ensembles.indices.filter { ensembles[it] != null }
-        if ((validIndices.size >= 2) && validIndices.any { ensembles[it]!!.hasSpread }) {
-            val band = Path().apply {
-                val first = validIndices.first()
-                moveTo(xFor(first), yFor(ensembles[first]!!.max))
-                for (i in 1 until validIndices.size) {
-                    val idx = validIndices[i]
-                    lineTo(xFor(idx), yFor(ensembles[idx]!!.max))
+                val bandColor = primaryColor.copy(alpha = 0.22f)
+                val dotCenterHighlight = indicatorColor.copy(alpha = 0.85f)
+                val barSelectedColor = primaryColor.copy(alpha = 0.68f)
+                val barNormalColor = primaryColor.copy(alpha = 0.34f)
+
+                onDrawBehind {
+                    val activeIdx = latestSelectedIndex.value.coerceIn(0, count - 1)
+                    for (step in 0..2) {
+                        val y = axisTopY + axisH * (step / 2f)
+                        drawLine(gridColor, Offset(gridPadH, y), Offset(size.width - gridPadH, y), 1.2f)
+                    }
+                    val selX = xCoords[activeIdx]
+                    drawLine(
+                        color = cursorColor,
+                        start = Offset(selX, axisTopY),
+                        end = Offset(selX, axisBottomY),
+                        strokeWidth = 2f,
+                        pathEffect = DailyCursorDashEffect,
+                    )
+
+                    if (precipBarHeights != null) {
+                        for (idx in precipBarHeights.indices) {
+                            val barH = precipBarHeights[idx]
+                            if (barH > 0f) {
+                                val cx = xCoords[idx]
+                                drawRoundRect(
+                                    color = if (idx == activeIdx) barSelectedColor else barNormalColor,
+                                    topLeft = Offset(cx - barWidth * 0.5f, axisBottomY - barH),
+                                    size = Size(barWidth, barH),
+                                    cornerRadius = barCorner,
+                                )
+                            }
+                        }
+                    }
+
+                    if (bandPath != null) drawPath(bandPath, bandColor)
+                    if (secPath != null) drawPath(secPath, secondaryColor, style = DailySecondaryCurveStroke)
+                    if (linePath != null) drawPath(linePath, primaryColor, style = DailyCurveStroke)
+
+                    for (i in cachedSinglePoints.indices) {
+                        val pt = cachedSinglePoints[i]
+                        val isSelected = pt.idx == activeIdx
+                        val center = Offset(pt.cx, pt.cy)
+                        if (isSelected) {
+                            drawCircle(pt.pointColor.copy(alpha = 0.30f), 11.5f, center)
+                            drawCircle(indicatorColor, 5.2f, center)
+                            drawCircle(pt.pointColor, 3.2f, center)
+                        } else {
+                            drawCircle(pt.pointColor, 4.0f, center)
+                            drawCircle(dotCenterHighlight, 1.8f, center)
+                        }
+                        if (pt.secY != null) {
+                            drawCircle(secondaryColor, 2.8f, Offset(pt.cx, pt.secY))
+                        }
+
+                        if (isSelected) {
+                            drawText(pt.activeLabel, topLeft = pt.activePos)
+                            if ((pt.gustLabel != null) && (pt.gustActivePos != null)) {
+                                drawText(pt.gustLabel, topLeft = pt.gustActivePos)
+                            }
+                        } else {
+                            drawText(pt.normalLabel, topLeft = pt.normalPos)
+                            if ((pt.gustLabel != null) && (pt.gustNormalPos != null)) {
+                                drawText(pt.gustLabel, topLeft = pt.gustNormalPos)
+                            }
+                        }
+                    }
                 }
-                for (i in validIndices.lastIndex downTo 0) {
-                    val idx = validIndices[i]
-                    lineTo(xFor(idx), yFor(ensembles[idx]!!.min))
-                }
-                close()
-            }
-            drawPath(band, primaryColor.copy(alpha = 0.22f))
-        }
-
-        // Dashed secondary curve (Wind gusts)
-        val dashedIndices = secondaryValues.indices.filter { secondaryValues[it] != null }
-        if (dashedIndices.size >= 2) {
-            val secPath = Path().apply {
-                val first = dashedIndices.first()
-                moveTo(xFor(first), yFor(secondaryValues[first]!!))
-                for (i in 1 until dashedIndices.size) {
-                    val idx = dashedIndices[i]
-                    lineTo(xFor(idx), yFor(secondaryValues[idx]!!))
-                }
-            }
-            drawPath(
-                path = secPath,
-                color = secondaryColor,
-                style = Stroke(
-                    width = 3f,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)),
-                ),
-            )
-        }
-
-        // Primary smooth curve
-        if (validIndices.size >= 2) {
-            val linePath = Path().apply {
-                val first = validIndices.first()
-                moveTo(xFor(first), yFor(ensembles[first]!!.weightedMean))
-                for (i in 1 until validIndices.size) {
-                    val prevIdx = validIndices[i - 1]
-                    val currIdx = validIndices[i]
-                    val x0 = xFor(prevIdx)
-                    val y0 = yFor(ensembles[prevIdx]!!.weightedMean)
-                    val x1 = xFor(currIdx)
-                    val y1 = yFor(ensembles[currIdx]!!.weightedMean)
-                    val cx = (x0 + x1) * 0.5f
-                    cubicTo(cx, y0, cx, y1, x1, y1)
-                }
-            }
-            drawPath(linePath, primaryColor, style = Stroke(4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-
-        // Data points & compact value labels for every day
-        val normalStyle = TextStyle(color = indicatorColor.copy(alpha = 0.88f), fontSize = labelFontSize, fontWeight = FontWeight.Medium)
-        val activeStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
-        val secondaryStyle = TextStyle(color = secondaryColor.copy(alpha = 0.90f), fontSize = (labelFontSize.value - 0.5f).sp, fontWeight = FontWeight.Medium)
-
-        for (i in 0 until count) {
-            val ev = ensembles.getOrNull(i) ?: continue
-            val cx = xFor(i)
-            val cy = yFor(ev.weightedMean)
-            val isSelected = i == selectedIndex
-            val pointColor = if (tab == DailyMetricTab.UV) uvColor(ev.weightedMean) else primaryColor
-            val secVal = secondaryValues.getOrNull(i)?.takeIf { it.isFinite() }
-            val secY = secVal?.let { yFor(it) }
-
-            if (isSelected) {
-                drawCircle(pointColor.copy(alpha = 0.30f), 11.5f, Offset(cx, cy))
-                drawCircle(indicatorColor, 5.2f, Offset(cx, cy))
-                drawCircle(pointColor, 3.2f, Offset(cx, cy))
-            } else {
-                drawCircle(pointColor, 4.0f, Offset(cx, cy))
-                drawCircle(indicatorColor.copy(alpha = 0.85f), 1.8f, Offset(cx, cy))
-            }
-            if (secY != null) {
-                drawCircle(secondaryColor, 2.8f, Offset(cx, secY))
-            }
-
-            val valueStr = formatDailyCompactGraphValue(ev.weightedMean, tab, units)
-            val measured = textMeasurer.measure(valueStr, if (isSelected) activeStyle else normalStyle)
-
-            if ((secVal != null) && (secY != null)) {
-                // Place gusts above (higher speed) and max wind below so labels stay crisp
-                val gustStr = formatDailyCompactGraphValue(secVal, tab, units)
-                val gustMeasured = textMeasurer.measure(gustStr, secondaryStyle)
-                val gustAbove = secY <= cy
-                val bottomLimit = (axisBottomY - 1.dp.toPx()).coerceAtLeast(curveTop)
-                if (gustAbove) {
-                    val gY = (secY - gustMeasured.size.height - 4.dp.toPx()).coerceAtLeast(0f)
-                    val pY = (cy + 5.dp.toPx())
-                        .coerceAtLeast(gY + gustMeasured.size.height + 1.dp.toPx())
-                        .coerceAtMost((bottomLimit - measured.size.height).coerceAtLeast(0f))
-                    val gX = (cx - gustMeasured.size.width * 0.5f)
-                        .coerceIn(1f, (size.width - gustMeasured.size.width - 1f).coerceAtLeast(1f))
-                    val pX = (cx - measured.size.width * 0.5f)
-                        .coerceIn(1f, (size.width - measured.size.width - 1f).coerceAtLeast(1f))
-                    drawText(gustMeasured, topLeft = Offset(gX, gY))
-                    drawText(measured, topLeft = Offset(pX, pY))
-                } else {
-                    val pY = (cy - measured.size.height - 5.dp.toPx()).coerceAtLeast(0f)
-                    val gY = (secY + 4.dp.toPx())
-                        .coerceAtLeast(pY + measured.size.height + 1.dp.toPx())
-                        .coerceAtMost((bottomLimit - gustMeasured.size.height).coerceAtLeast(0f))
-                    val pX = (cx - measured.size.width * 0.5f)
-                        .coerceIn(1f, (size.width - measured.size.width - 1f).coerceAtLeast(1f))
-                    val gX = (cx - gustMeasured.size.width * 0.5f)
-                        .coerceIn(1f, (size.width - gustMeasured.size.width - 1f).coerceAtLeast(1f))
-                    drawText(measured, topLeft = Offset(pX, pY))
-                    drawText(gustMeasured, topLeft = Offset(gX, gY))
-                }
-            } else {
-                val textX = (cx - measured.size.width * 0.5f)
-                    .coerceIn(1f, (size.width - measured.size.width - 1f).coerceAtLeast(1f))
-                val textY = (cy - measured.size.height - 5.dp.toPx()).coerceAtLeast(0f)
-                drawText(measured, topLeft = Offset(textX, textY))
-            }
-        }
-    }
+            },
+    )
 }
 
 private fun dailyXToIndex(x: Float, width: Float, count: Int): Int {

@@ -21,38 +21,44 @@ import com.vortessence.weather.widget.WeatherWidgetUpdater
 
 /**
  * Lightweight manual dependency injection container (zero reflection, minimal APK/RAM footprint).
+ * All heavy components (OkHttp, WorkManager, SQLite, radar caches) are initialized lazily so
+ * [com.vortessence.weather.WeatherApplication.onCreate] stays fast on cold starts.
  */
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
 
-    val networkClient: NetworkClient = NetworkClient(appContext)
-    val database: WeatherDatabase = WeatherDatabase(appContext, networkClient.json)
-    val settingsRepository: SettingsRepository = SettingsRepository(appContext, networkClient.json)
-    val syncScheduler: WeatherSyncScheduler = WeatherSyncScheduler(appContext)
-    val locationProvider: NativeLocationProvider = NativeLocationProvider(appContext)
+    val networkClient: NetworkClient by lazy { NetworkClient(appContext) }
+    val database: WeatherDatabase by lazy { WeatherDatabase(appContext, networkClient.json) }
+    val settingsRepository: SettingsRepository by lazy { SettingsRepository(appContext, networkClient.json) }
+    val syncScheduler: WeatherSyncScheduler by lazy { WeatherSyncScheduler(appContext) }
+    val locationProvider: NativeLocationProvider by lazy { NativeLocationProvider(appContext) }
 
-    private val weatherProviders = listOf(
-        OpenMeteoProvider(networkClient),
-        BrightSkyDwdProvider(networkClient),
-        MetNorwayProvider(networkClient),
-        NoaaNwsProvider(networkClient),
-    )
+    private val weatherProviders by lazy {
+        listOf(
+            OpenMeteoProvider(networkClient),
+            BrightSkyDwdProvider(networkClient),
+            MetNorwayProvider(networkClient),
+            NoaaNwsProvider(networkClient),
+        )
+    }
 
-    val airQualityClient: OpenMeteoAirQualityClient = OpenMeteoAirQualityClient(networkClient)
-    val warningService: WarningService = WarningService(networkClient)
-    val geocodingClient: OpenMeteoGeocodingClient = OpenMeteoGeocodingClient(networkClient)
-    val radarClient: RainViewerRadarClient = RainViewerRadarClient(networkClient)
-    val tileCache: SlippyTileCache = SlippyTileCache(networkClient)
+    val airQualityClient: OpenMeteoAirQualityClient by lazy { OpenMeteoAirQualityClient(networkClient) }
+    val warningService: WarningService by lazy { WarningService(networkClient) }
+    val geocodingClient: OpenMeteoGeocodingClient by lazy { OpenMeteoGeocodingClient(networkClient) }
+    val radarClient: RainViewerRadarClient by lazy { RainViewerRadarClient(networkClient) }
+    val tileCache: SlippyTileCache by lazy { SlippyTileCache(networkClient) }
 
-    val weatherRepository: WeatherRepository = WeatherRepository(
-        providers = weatherProviders,
-        airQualityClient = airQualityClient,
-        warningService = warningService,
-        geocodingClient = geocodingClient,
-        locationProvider = locationProvider,
-        database = database,
-        settingsRepository = settingsRepository,
-    )
+    val weatherRepository: WeatherRepository by lazy {
+        WeatherRepository(
+            providers = weatherProviders,
+            airQualityClient = airQualityClient,
+            warningService = warningService,
+            geocodingClient = geocodingClient,
+            locationProvider = locationProvider,
+            database = database,
+            settingsRepository = settingsRepository,
+        )
+    }
 
     /**
      * Executed hourly by [com.vortessence.weather.core.work.WeatherSyncWorker].

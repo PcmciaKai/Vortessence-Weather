@@ -25,6 +25,8 @@ class HttpStatusException(
 
 class NetworkClient(context: Context) {
 
+    private val appContext: Context = context.applicationContext
+
     val json: Json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -35,27 +37,29 @@ class NetworkClient(context: Context) {
     val userAgent: String =
         "VortessenceWeather/${BuildConfig.VERSION_NAME} (Android; FOSS; https://github.com/vortessence/weather)"
 
-    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(
-            Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 12
-            },
-        )
-        .cache(Cache(File(context.cacheDir, HTTP_CACHE_DIR), HTTP_CACHE_MAX_BYTES))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor { chain ->
-            val original = chain.request()
-            val builder = original.newBuilder()
-            if (original.header("User-Agent") == null) {
-                builder.header("User-Agent", userAgent)
+    val okHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 12
+                },
+            )
+            .cache(Cache(File(appContext.cacheDir, HTTP_CACHE_DIR), HTTP_CACHE_MAX_BYTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val original = chain.request()
+                val builder = original.newBuilder()
+                if (original.header("User-Agent") == null) {
+                    builder.header("User-Agent", userAgent)
+                }
+                chain.proceed(builder.build())
             }
-            chain.proceed(builder.build())
-        }
-        .build()
+            .build()
+    }
 
     suspend fun getString(
         url: String,

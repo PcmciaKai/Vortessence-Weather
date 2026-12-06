@@ -39,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -70,6 +71,9 @@ fun LocationsScreen(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = onLocationPermissionResult,
     )
+    val savedPlaceIds = remember(state.savedPlaces) {
+        state.savedPlaces.mapTo(HashSet(state.savedPlaces.size)) { it.id }
+    }
 
     Scaffold(
         topBar = {
@@ -100,7 +104,7 @@ fun LocationsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Search box
-            item(key = "search_field") {
+            item(key = "search_field", contentType = "search_field") {
                 OutlinedTextField(
                     value = state.searchQuery,
                     onValueChange = onSearchQueryChange,
@@ -124,7 +128,7 @@ fun LocationsScreen(
             }
 
             if (state.searchError != null) {
-                item(key = "search_error") {
+                item(key = "search_error", contentType = "search_error") {
                     Text(
                         text = state.searchError,
                         style = MaterialTheme.typography.bodyMedium,
@@ -135,15 +139,19 @@ fun LocationsScreen(
 
             // Search results (tap to temporarily preview; quick actions to save or pin)
             if (state.searchResults.isNotEmpty()) {
-                item(key = "search_header") {
+                item(key = "search_header", contentType = "section_header") {
                     Text(
                         text = "Search Results (tap to preview temporarily)",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                items(state.searchResults, key = { "search_${it.id}" }) { place ->
-                    val isAlreadySaved = state.savedPlaces.any { it.id == place.id }
+                items(
+                    items = state.searchResults,
+                    key = { "search_${it.id}" },
+                    contentType = { "search_result" },
+                ) { place ->
+                    val isAlreadySaved = place.id in savedPlaceIds
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -190,7 +198,7 @@ fun LocationsScreen(
             }
 
             // Location privacy mode card
-            item(key = "location_mode") {
+            item(key = "location_mode", contentType = "location_mode") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -241,7 +249,7 @@ fun LocationsScreen(
             }
 
             // Saved places list
-            item(key = "saved_header") {
+            item(key = "saved_header", contentType = "section_header") {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Saved Places (${state.savedPlaces.size})",
@@ -250,7 +258,7 @@ fun LocationsScreen(
             }
 
             if (state.savedPlaces.isEmpty()) {
-                item(key = "saved_empty") {
+                item(key = "saved_empty", contentType = "empty_message") {
                     Text(
                         text = "No places saved yet. Search above to preview or save cities.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -258,7 +266,11 @@ fun LocationsScreen(
                     )
                 }
             } else {
-                items(state.savedPlaces, key = { "saved_${it.id}" }) { place ->
+                items(
+                    items = state.savedPlaces,
+                    key = { "saved_${it.id}" },
+                    contentType = { "saved_place" },
+                ) { place ->
                     val loaded = state.weatherByPlaceId[place.id] as? PlaceWeatherState.Loaded
                     Card(
                         modifier = Modifier

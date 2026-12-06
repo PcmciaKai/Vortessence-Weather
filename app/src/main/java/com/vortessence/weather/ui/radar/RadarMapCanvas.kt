@@ -15,7 +15,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -33,6 +32,19 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private data class TileCoordKey(val z: Int, val x: Int, val y: Int)
+
+private class PreparedRadarTile(
+    val dstOffset: IntOffset,
+    val dstSize: IntSize,
+    val baseUrl: String,
+    val parentBaseUrl: String?,
+    val parentSrc: WebMercatorMath.RadarTileSource?,
+    val radarUrl: String?,
+    val radarSrc: WebMercatorMath.RadarTileSource?,
+    val labelUrl: String,
+)
+
+private val PinStroke = Stroke(width = 2f)
 
 /**
  * Computes the logical on-screen pixel size for a single 256px slippy tile so HiDPI phones
@@ -94,6 +106,38 @@ fun RadarMapCanvas(
         }
     }
 
+    // Precompute per-tile destination geometry and URLs outside the Canvas draw loop so
+    // tile-arrival redraws allocate zero strings, ImageBitmaps, or IntOffset/IntSize objects.
+    val preparedTiles = remember(visibleTiles, darkBasemap, radarHost, radarFrame?.path) {
+        val hasRadar = (radarHost != null) && (radarFrame != null)
+        List(visibleTiles.size) { i ->
+            val tile = visibleTiles[i]
+            val sizePx = ceil(tile.drawSize).toInt() + 1
+            val parent = WebMercatorMath.parentTileFallback(tile.z, tile.x, tile.y)
+            val radarSrc = if (hasRadar) {
+                WebMercatorMath.mapToRadarTileSource(tile.z, tile.x, tile.y)
+            } else {
+                null
+            }
+            PreparedRadarTile(
+                dstOffset = IntOffset(tile.screenLeft.roundToInt(), tile.screenTop.roundToInt()),
+                dstSize = IntSize(sizePx, sizePx),
+                baseUrl = RainViewerRadarClient.basemapTileUrl(tile.z, tile.x, tile.y, darkBasemap),
+                parentBaseUrl = parent?.let {
+                    RainViewerRadarClient.basemapTileUrl(it.zoom, it.x, it.y, darkBasemap)
+                },
+                parentSrc = parent,
+                radarUrl = if ((radarHost != null) && (radarFrame != null) && (radarSrc != null)) {
+                    RainViewerRadarClient.radarTileUrl(radarHost, radarFrame, radarSrc.zoom, radarSrc.x, radarSrc.y)
+                } else {
+                    null
+                },
+                radarSrc = radarSrc,
+                labelUrl = RainViewerRadarClient.labelsTileUrl(tile.z, tile.x, tile.y, darkBasemap),
+            )
+        }
+    }
+
     // Key fetch effects ONLY on discrete integer (z, x, y) tile coordinates, NOT on pixel screen
     // offsets, so smooth panning does not needlessly cancel and restart in-flight tile fetches.
     val basemapTileKeys = remember(visibleTiles) {
@@ -115,11 +159,11 @@ fun RadarMapCanvas(
         coroutineScope {
             for (key in basemapTileKeys) {
                 val baseUrl = RainViewerRadarClient.basemapTileUrl(key.z, key.x, key.y, darkBasemap)
-                if (tileCache.getCached(baseUrl, TileLayer.BASEMAP) == null) {
+                if (tileCache.getCachedTile(baseUrl, TileLayer.BASEMAP) == null) {
                     launch { tileCache.fetchTile(baseUrl, TileLayer.BASEMAP) }
                 }
                 val labelUrl = RainViewerRadarClient.labelsTileUrl(key.z, key.x, key.y, darkBasemap)
-                if (tileCache.getCached(labelUrl, TileLayer.LABELS) == null) {
+                if (tileCache.getCachedTile(labelUrl, TileLayer.LABELS) == null) {
                     launch { tileCache.fetchTile(labelUrl, TileLayer.LABELS) }
                 }
             }
@@ -132,7 +176,7 @@ fun RadarMapCanvas(
         coroutineScope {
             for (key in radarTileKeys) {
                 val url = RainViewerRadarClient.radarTileUrl(radarHost, radarFrame, key.z, key.x, key.y)
-                if (tileCache.getCached(url, TileLayer.RADAR) == null) {
+                if (tileCache.getCachedTile(url, TileLayer.RADAR) == null) {
                     launch { tileCache.fetchTile(url, TileLayer.RADAR) }
                 }
             }
@@ -179,37 +223,33 @@ fun RadarMapCanvas(
         drawRect(color = backdropColor)
 
         // 1. Simplified basemap tiles with seamless (z - 1) parent-tile fallback while zooming in
-        for (tile in visibleTiles) {
-            val leftPx = tile.screenLeft.roundToInt()
-            val topPx = tile.screenTop.roundToInt()
-            val sizePx = ceil(tile.drawSize).toInt() + 1
-            val dstOffset = IntOffset(leftPx, topPx)
-            val dstSize = IntSize(sizePx, sizePx)
-
-            val baseUrl = RainViewerRadarClient.basemapTileUrl(tile.z, tile.x, tile.y, darkBasemap)
-            val baseBitmap = tileCache.getCached(baseUrl, TileLayer.BASEMAP)
-            if (baseBitmap != null) {
+        for (i in preparedTiles.indices) {
+            val tile = preparedTiles[i]
+            val baseTile = tileCache.getCachedTile(tile.baseUrl, TileLayer.BASEMAP)
+            if (baseTile != null) {
                 drawImage(
-                    image = baseBitmap.asImageBitmap(),
-                    dstOffset = dstOffset,
-                    dstSize = dstSize,
+                    image = baseTile.imageBitmap,
+                    dstOffset = tile.dstOffset,
+                    dstSize = tile.dstSize,
                     filterQuality = FilterQuality.Medium,
                 )
             } else {
-                val parent = WebMercatorMath.parentTileFallback(tile.z, tile.x, tile.y)
-                if (parent != null) {
-                    val parentUrl = RainViewerRadarClient.basemapTileUrl(parent.zoom, parent.x, parent.y, darkBasemap)
-                    tileCache.getCached(parentUrl, TileLayer.BASEMAP)?.let { parentBitmap ->
-                        val safeSrcLeft = parent.srcLeft.coerceIn(0, (parentBitmap.width - 1).coerceAtLeast(0))
-                        val safeSrcTop = parent.srcTop.coerceIn(0, (parentBitmap.height - 1).coerceAtLeast(0))
-                        val safeSrcW = parent.srcSize.coerceIn(1, (parentBitmap.width - safeSrcLeft).coerceAtLeast(1))
-                        val safeSrcH = parent.srcSize.coerceIn(1, (parentBitmap.height - safeSrcTop).coerceAtLeast(1))
+                val parentUrl = tile.parentBaseUrl
+                val parent = tile.parentSrc
+                if ((parentUrl != null) && (parent != null)) {
+                    tileCache.getCachedTile(parentUrl, TileLayer.BASEMAP)?.let { parentTile ->
+                        val bw = parentTile.bitmap.width
+                        val bh = parentTile.bitmap.height
+                        val safeSrcLeft = parent.srcLeft.coerceIn(0, (bw - 1).coerceAtLeast(0))
+                        val safeSrcTop = parent.srcTop.coerceIn(0, (bh - 1).coerceAtLeast(0))
+                        val safeSrcW = parent.srcSize.coerceIn(1, (bw - safeSrcLeft).coerceAtLeast(1))
+                        val safeSrcH = parent.srcSize.coerceIn(1, (bh - safeSrcTop).coerceAtLeast(1))
                         drawImage(
-                            image = parentBitmap.asImageBitmap(),
+                            image = parentTile.imageBitmap,
                             srcOffset = IntOffset(safeSrcLeft, safeSrcTop),
                             srcSize = IntSize(safeSrcW, safeSrcH),
-                            dstOffset = dstOffset,
-                            dstSize = dstSize,
+                            dstOffset = tile.dstOffset,
+                            dstSize = tile.dstSize,
                             filterQuality = FilterQuality.Low,
                         )
                     }
@@ -219,27 +259,26 @@ fun RadarMapCanvas(
 
         // 2. Precipitation radar overlay tiles (with automatic sub-tile crop for zoom > 7)
         if ((radarHost != null) && (radarFrame != null)) {
-            for (tile in visibleTiles) {
-                val src = WebMercatorMath.mapToRadarTileSource(tile.z, tile.x, tile.y)
-                val radarUrl = RainViewerRadarClient.radarTileUrl(radarHost, radarFrame, src.zoom, src.x, src.y)
-                val radarBitmap = tileCache.getCached(radarUrl, TileLayer.RADAR) ?: continue
-                if (tileCache.isEmptyRadarTile(radarBitmap)) continue
+            for (i in preparedTiles.indices) {
+                val tile = preparedTiles[i]
+                val radarUrl = tile.radarUrl ?: continue
+                val src = tile.radarSrc ?: continue
+                val radarTile = tileCache.getCachedTile(radarUrl, TileLayer.RADAR) ?: continue
+                if (radarTile.isEmpty) continue
 
-                val leftPx = tile.screenLeft.roundToInt()
-                val topPx = tile.screenTop.roundToInt()
-                val sizePx = ceil(tile.drawSize).toInt() + 1
-
-                val safeSrcLeft = src.srcLeft.coerceIn(0, (radarBitmap.width - 1).coerceAtLeast(0))
-                val safeSrcTop = src.srcTop.coerceIn(0, (radarBitmap.height - 1).coerceAtLeast(0))
-                val safeSrcW = src.srcSize.coerceIn(1, (radarBitmap.width - safeSrcLeft).coerceAtLeast(1))
-                val safeSrcH = src.srcSize.coerceIn(1, (radarBitmap.height - safeSrcTop).coerceAtLeast(1))
+                val bw = radarTile.bitmap.width
+                val bh = radarTile.bitmap.height
+                val safeSrcLeft = src.srcLeft.coerceIn(0, (bw - 1).coerceAtLeast(0))
+                val safeSrcTop = src.srcTop.coerceIn(0, (bh - 1).coerceAtLeast(0))
+                val safeSrcW = src.srcSize.coerceIn(1, (bw - safeSrcLeft).coerceAtLeast(1))
+                val safeSrcH = src.srcSize.coerceIn(1, (bh - safeSrcTop).coerceAtLeast(1))
 
                 drawImage(
-                    image = radarBitmap.asImageBitmap(),
+                    image = radarTile.imageBitmap,
                     srcOffset = IntOffset(safeSrcLeft, safeSrcTop),
                     srcSize = IntSize(safeSrcW, safeSrcH),
-                    dstOffset = IntOffset(leftPx, topPx),
-                    dstSize = IntSize(sizePx, sizePx),
+                    dstOffset = tile.dstOffset,
+                    dstSize = tile.dstSize,
                     alpha = radarAlpha,
                     filterQuality = FilterQuality.Medium,
                 )
@@ -247,17 +286,14 @@ fun RadarMapCanvas(
         }
 
         // 3. Sparse international reference labels drawn ABOVE precipitation for crisp readability
-        for (tile in visibleTiles) {
-            val labelUrl = RainViewerRadarClient.labelsTileUrl(tile.z, tile.x, tile.y, darkBasemap)
-            val labelBitmap = tileCache.getCached(labelUrl, TileLayer.LABELS) ?: continue
-            if (tileCache.isEmptyTile(labelBitmap)) continue
-            val leftPx = tile.screenLeft.roundToInt()
-            val topPx = tile.screenTop.roundToInt()
-            val sizePx = ceil(tile.drawSize).toInt() + 1
+        for (i in preparedTiles.indices) {
+            val tile = preparedTiles[i]
+            val labelTile = tileCache.getCachedTile(tile.labelUrl, TileLayer.LABELS) ?: continue
+            if (labelTile.isEmpty) continue
             drawImage(
-                image = labelBitmap.asImageBitmap(),
-                dstOffset = IntOffset(leftPx, topPx),
-                dstSize = IntSize(sizePx, sizePx),
+                image = labelTile.imageBitmap,
+                dstOffset = tile.dstOffset,
+                dstSize = tile.dstSize,
                 filterQuality = FilterQuality.Medium,
             )
         }
@@ -280,7 +316,7 @@ fun RadarMapCanvas(
             drawCircle(color = Color(0x402196F3), radius = 20f, center = pinCenter)
             drawCircle(color = Color.White, radius = 9.5f, center = pinCenter)
             drawCircle(color = Color(0xFF1A73E8), radius = 6.5f, center = pinCenter)
-            drawCircle(color = Color.White, radius = 9.5f, center = pinCenter, style = Stroke(width = 2f))
+            drawCircle(color = Color.White, radius = 9.5f, center = pinCenter, style = PinStroke)
         }
     }
 }

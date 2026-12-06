@@ -61,7 +61,7 @@ class OpenMeteoProvider(
                 "&current=$CURRENT_FIELDS" +
                 "&hourly=$HOURLY_FIELDS" +
                 "&daily=$DAILY_FIELDS" +
-                "&timeformat=unixtime&timezone=auto&forecast_days=10&past_hours=3" +
+                "&timeformat=unixtime&timezone=auto&forecast_days=10&forecast_hours=72&past_hours=3" +
                 modelParam
         }
 

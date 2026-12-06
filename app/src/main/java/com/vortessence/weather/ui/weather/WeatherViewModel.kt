@@ -14,6 +14,7 @@ import com.vortessence.weather.core.model.WeatherSnapshot
 import com.vortessence.weather.data.WeatherLoadResult
 import com.vortessence.weather.widget.WeatherWidgetUpdater
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,10 +58,10 @@ data class WeatherAppUiState(
 ) {
     /**
      * Ordered list of places shown in the main horizontal pager.
-     * Filters out current-location entry when user explicitly chose FIXED_PLACE mode.
+     * Precomputed once per state instance so Compose sees a stable list reference.
      */
-    val activeHomePlaces: List<WeatherPlace>
-        get() = if (settings.locationMode == LocationMode.FIXED_PLACE) {
+    val activeHomePlaces: List<WeatherPlace> =
+        if (settings.locationMode == LocationMode.FIXED_PLACE) {
             savedPlaces.filterNot { it.isCurrentLocation }
         } else {
             savedPlaces
@@ -213,14 +214,74 @@ class WeatherViewModel(
         inFlightLoads[place.id]?.cancel()
 
         val job = viewModelScope.launch {
+            var existingSnapshot: WeatherSnapshot? = null
+            var wasLoaded = false
             _uiState.update { state ->
-                val nextState = when (val existing = state.weatherByPlaceId[place.id]) {
-                    is PlaceWeatherState.Loaded -> existing.copy(isRefreshing = true)
-                    else -> PlaceWeatherState.Loading
+                val existing = state.weatherByPlaceId[place.id]
+                if (existing is PlaceWeatherState.Loaded) {
+                    wasLoaded = true
+                    existingSnapshot = existing.snapshot
+                    state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to existing.copy(isRefreshing = true)))
+                } else {
+                    wasLoaded = false
+                    existingSnapshot = null
+                    state
                 }
-                state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to nextState))
             }
-            fetchAndStoreWeather(place, forceRefresh = forceRefresh, persistToCache = persistToCache)
+
+            var skipFreshCacheCheck = false
+            var cachedFallback: WeatherSnapshot? = existingSnapshot
+            if (!wasLoaded) {
+                if (persistToCache) {
+                    // Stale-while-revalidate: render cached snapshot immediately on fresh load
+                    // instead of blocking behind a spinner while network providers respond.
+                    val cached = repository.getCachedWeather(place)
+                    skipFreshCacheCheck = true
+                    if (cached != null) {
+                        if (!forceRefresh && !cached.isStale) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    weatherByPlaceId = state.weatherByPlaceId + (
+                                        place.id to PlaceWeatherState.Loaded(
+                                            snapshot = cached.snapshot,
+                                            isRefreshing = false,
+                                            isStale = false,
+                                        )
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        cachedFallback = cached.snapshot
+                        _uiState.update { state ->
+                            state.copy(
+                                weatherByPlaceId = state.weatherByPlaceId + (
+                                    place.id to PlaceWeatherState.Loaded(
+                                        snapshot = cached.snapshot,
+                                        isRefreshing = true,
+                                        isStale = cached.isStale,
+                                    )
+                                ),
+                            )
+                        }
+                    } else {
+                        _uiState.update { state ->
+                            state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to PlaceWeatherState.Loading))
+                        }
+                    }
+                } else {
+                    _uiState.update { state ->
+                        state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to PlaceWeatherState.Loading))
+                    }
+                }
+            }
+            fetchAndStoreWeather(
+                place = place,
+                forceRefresh = forceRefresh,
+                persistToCache = persistToCache,
+                skipFreshCacheCheck = skipFreshCacheCheck,
+                cachedFallback = cachedFallback,
+            )
         }
         inFlightLoads[place.id] = job
     }
@@ -229,11 +290,15 @@ class WeatherViewModel(
         place: WeatherPlace,
         forceRefresh: Boolean,
         persistToCache: Boolean,
+        skipFreshCacheCheck: Boolean = false,
+        cachedFallback: WeatherSnapshot? = null,
     ) {
         val result = repository.getWeather(
             place = place,
             forceRefresh = forceRefresh,
             persistToCache = persistToCache,
+            skipFreshCacheCheck = skipFreshCacheCheck,
+            cachedFallback = cachedFallback,
         )
 
         _uiState.update { state ->
@@ -248,7 +313,13 @@ class WeatherViewModel(
             }
             state.copy(weatherByPlaceId = state.weatherByPlaceId + (place.id to next))
         }
-        if ((result is WeatherLoadResult.Success) && persistToCache) {
+        if ((result is WeatherLoadResult.Success) && persistToCache && !result.fromCache) {
+            scheduleWidgetRefresh()
+        }
+    }
+
+    private fun scheduleWidgetRefresh() {
+        viewModelScope.launch(Dispatchers.IO) {
             WeatherWidgetUpdater.updateAllWeatherWidgets(appContext)
         }
     }
@@ -304,6 +375,7 @@ class WeatherViewModel(
                     locationMessage = "Fixed location set to ${place.name}.",
                 )
             }
+            scheduleWidgetRefresh()
             loadWeather(place, forceRefresh = false, persistToCache = true)
         }
     }
@@ -315,6 +387,7 @@ class WeatherViewModel(
             _uiState.update { state ->
                 state.copy(weatherByPlaceId = state.weatherByPlaceId - placeId)
             }
+            scheduleWidgetRefresh()
         }
     }
 
@@ -324,6 +397,7 @@ class WeatherViewModel(
             _uiState.update {
                 it.copy(locationMessage = "Using fixed location only (no location permission needed).")
             }
+            scheduleWidgetRefresh()
         }
     }
 
@@ -438,7 +512,7 @@ class WeatherViewModel(
     fun updateUnits(transform: (UnitPreferences) -> UnitPreferences) {
         viewModelScope.launch {
             settingsRepository.update { it.copy(units = transform(it.units)) }
-            WeatherWidgetUpdater.updateAllWeatherWidgets(appContext)
+            scheduleWidgetRefresh()
         }
     }
 

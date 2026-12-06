@@ -12,6 +12,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -146,17 +147,22 @@ fun WeatherTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val colorScheme = remember(context, darkTheme, dynamicColor) {
+        when {
+            dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }
+            darkTheme -> DarkAtmosphericColorScheme
+            else -> LightAtmosphericColorScheme
         }
-        darkTheme -> DarkAtmosphericColorScheme
-        else -> LightAtmosphericColorScheme
+    }
+    val motionScheme = remember(reducedMotion) {
+        if (reducedMotion) MotionScheme.standard() else MotionScheme.expressive()
     }
 
     MaterialExpressiveTheme(
         colorScheme = colorScheme,
-        motionScheme = if (reducedMotion) MotionScheme.standard() else MotionScheme.expressive(),
+        motionScheme = motionScheme,
         shapes = WeatherShapes,
         typography = WeatherTypography,
         content = content,

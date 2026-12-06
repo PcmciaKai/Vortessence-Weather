@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -59,20 +59,23 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.vortessence.weather.core.model.AirQualityData
 import com.vortessence.weather.core.model.AqiScale
 import com.vortessence.weather.core.model.CurrentWeather
@@ -86,14 +89,28 @@ import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.WarningSeverity
 import com.vortessence.weather.core.model.WeatherWarning
 import com.vortessence.weather.data.science.MeteorologyMath
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.minutes
+
+private val AqiScaleBrush = Brush.horizontalGradient(
+    listOf(
+        Color(0xFF4CAF50),
+        Color(0xFFCDDC39),
+        Color(0xFFFFC107),
+        Color(0xFFFF7043),
+        Color(0xFFAB47BC),
+    ),
+)
+private val BentoDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
 
 @Composable
 fun WeatherWarningsBanner(
@@ -174,7 +191,7 @@ fun WeatherWarningsBanner(
     }
 }
 
-internal fun formatWarningSentenceStart(raw: String, locale: java.util.Locale): String {
+internal fun formatWarningSentenceStart(raw: String, locale: Locale): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return trimmed
     return trimmed.replaceFirstChar { ch ->
@@ -189,7 +206,7 @@ internal fun formatWarningSentenceStart(raw: String, locale: java.util.Locale): 
 internal fun formatAdaptiveWarningBannerTitle(
     warnings: List<WeatherWarning>,
     availableWidthPx: Float,
-    locale: java.util.Locale,
+    locale: Locale,
     measureWidthPx: (String) -> Float,
 ): String {
     if (warnings.isEmpty()) return ""
@@ -619,6 +636,8 @@ fun AirQualityCard(
     contentColor: Color,
     secondaryContentColor: Color,
     modifier: Modifier = Modifier,
+    use24HourOverride: Boolean? = null,
+    localeOverride: Locale? = null,
 ) {
     val aqiScale = units.aqiScale
     val currentAqiValue = when (aqiScale) {
@@ -650,9 +669,11 @@ fun AirQualityCard(
 
     val (label, fraction, accentColor) = aqiCategoryInfo(displayedValue, aqiScale)
 
-    val context = LocalContext.current
-    val locale = LocalLocale.current.platformLocale
-    val use24Hour = remember(units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    val locale = localeOverride ?: LocalLocale.current.platformLocale
+    val use24Hour = use24HourOverride ?: run {
+        val context = LocalContext.current
+        remember(context, units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    }
     val haptics = LocalHapticFeedback.current
 
     val selectAqiIndex: (Int) -> Unit = { newIdx ->
@@ -727,15 +748,7 @@ fun AirQualityCard(
             Canvas(modifier = Modifier.fillMaxWidth().height(10.dp)) {
                 val r = CornerRadius(size.height / 2f, size.height / 2f)
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            Color(0xFF4CAF50),
-                            Color(0xFFCDDC39),
-                            Color(0xFFFFC107),
-                            Color(0xFFFF7043),
-                            Color(0xFFAB47BC),
-                        ),
-                    ),
+                    brush = AqiScaleBrush,
                     cornerRadius = r,
                 )
                 val markerX = (fraction.coerceIn(0f, 1f) * size.width).coerceIn(6f, size.width - 6f)
@@ -836,7 +849,7 @@ private fun HourlyAqiTimeAxis(
     selectedIndex: Int,
     timezoneId: String,
     use24Hour: Boolean,
-    locale: java.util.Locale,
+    locale: Locale,
     contentColor: Color,
     secondaryContentColor: Color,
     onSelectIndex: (Int) -> Unit,
@@ -845,37 +858,67 @@ private fun HourlyAqiTimeAxis(
     val density = LocalDensity.current
     val padPx = with(density) { 18.dp.toPx() }
     val slotWidth = 38.dp
-    val slotWidthPx = with(density) { slotWidth.toPx() }
 
-    BoxWithConstraints(
+    Layout(
         modifier = Modifier
             .fillMaxWidth()
             .height(20.dp),
-    ) {
-        val totalW = with(density) { maxWidth.toPx() }
+        content = {
+            anchorIndices.forEach { idx ->
+                val pt = points[idx]
+                val isSelected = idx == selectedIndex
+                Text(
+                    text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isSelected) contentColor else secondaryContentColor,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .width(slotWidth)
+                        .clickable { onSelectIndex(idx) },
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val width = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            placeables.sumOf { it.width }.coerceAtLeast(constraints.minWidth)
+        }
+        val totalW = width.toFloat()
         val chartW = (totalW - (padPx * 2f)).coerceAtLeast(1f)
-        anchorIndices.forEach { idx ->
-            val pt = points[idx]
-            val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
-            val cx = padPx + (frac * chartW)
-            val leftPx = (cx - slotWidthPx * 0.5f).coerceIn(0f, (totalW - slotWidthPx).coerceAtLeast(0f))
-            val isSelected = idx == selectedIndex
-            Text(
-                text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isSelected) contentColor else secondaryContentColor,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .offset { IntOffset(leftPx.roundToInt(), 0) }
-                    .width(slotWidth)
-                    .clickable { onSelectIndex(idx) },
-            )
+        val height = if (constraints.hasBoundedHeight) {
+            constraints.maxHeight
+        } else {
+            placeables.maxOfOrNull { it.height } ?: 0
+        }
+        layout(width, height) {
+            for (i in placeables.indices) {
+                val idx = anchorIndices[i]
+                val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
+                val cx = padPx + (frac * chartW)
+                val pw = placeables[i].width.toFloat()
+                val leftPx = (cx - pw * 0.5f).coerceIn(0f, (totalW - pw).coerceAtLeast(0f))
+                placeables[i].placeRelative(leftPx.roundToInt(), 0)
+            }
         }
     }
 }
+
+private class CachedAqiAnchor(
+    val idx: Int,
+    val cx: Float,
+    val cy: Float,
+    val dotColor: Color,
+    val normalLabel: TextLayoutResult,
+    val activeLabel: TextLayoutResult,
+    val normalPos: Offset,
+    val activePos: Offset,
+)
 
 @Composable
 private fun HourlyAqiChartCanvas(
@@ -893,124 +936,162 @@ private fun HourlyAqiChartCanvas(
     val density = LocalDensity.current
     val padHPx = with(density) { 18.dp.toPx() }
     val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    val latestSelectedIndex = rememberUpdatedState(selectedIndex)
 
-    Canvas(
-        modifier = modifier.pointerInput(count, padHPx) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val startX = down.position.x
-                val startY = down.position.y
-                var lockedHorizontal = false
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull() ?: break
-                    if (!change.pressed) {
-                        val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
-                        val frac = ((change.position.x - padHPx) / chartW).coerceIn(0f, 1f)
-                        latestOnSelect((frac * (count - 1)).roundToInt().coerceIn(0, count - 1))
-                        break
-                    }
-                    val dx = change.position.x - startX
-                    val dy = change.position.y - startY
-                    if (!lockedHorizontal) {
-                        val slop = viewConfiguration.touchSlop * 0.6f
-                        if ((abs(dx) > slop) || (abs(dy) > slop)) {
-                            if (abs(dx) >= abs(dy)) lockedHorizontal = true else break
+    Spacer(
+        modifier = modifier
+            .pointerInput(count, padHPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    var lockedHorizontal = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) {
+                            val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
+                            val frac = ((change.position.x - padHPx) / chartW).coerceIn(0f, 1f)
+                            latestOnSelect((frac * (count - 1)).roundToInt().coerceIn(0, count - 1))
+                            break
                         }
-                    }
-                    if (lockedHorizontal) {
-                        change.consume()
-                        val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
-                        val frac = ((change.position.x - padHPx) / chartW).coerceIn(0f, 1f)
-                        latestOnSelect((frac * (count - 1)).roundToInt().coerceIn(0, count - 1))
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (!lockedHorizontal) {
+                            val slop = viewConfiguration.touchSlop * 0.6f
+                            if ((abs(dx) > slop) || (abs(dy) > slop)) {
+                                if (abs(dx) >= abs(dy)) lockedHorizontal = true else break
+                            }
+                        }
+                        if (lockedHorizontal) {
+                            change.consume()
+                            val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
+                            val frac = ((change.position.x - padHPx) / chartW).coerceIn(0f, 1f)
+                            latestOnSelect((frac * (count - 1)).roundToInt().coerceIn(0, count - 1))
+                        }
                     }
                 }
             }
-        },
-    ) {
-        if (count < 2) return@Canvas
-        val padTop = 22.dp.toPx()
-        val padBottom = 4.dp.toPx()
-        val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
-        val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+            .drawWithCache {
+                if (count < 2) {
+                    return@drawWithCache onDrawBehind {}
+                }
+                val padTop = 22.dp.toPx()
+                val padBottom = 4.dp.toPx()
+                val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
+                val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+                val maxVal = (points.maxOf { it.value }).coerceAtLeast(
+                    if (aqiScale == AqiScale.EUROPEAN) 60.0 else 100.0,
+                ) * 1.12
+                val denom = maxVal.coerceAtLeast(1.0)
 
-        for (step in 0..2) {
-            val y = padTop + chartH * (step / 2f)
-            drawLine(gridColor, Offset(padHPx, y), Offset(padHPx + chartW, y), 1.2f)
-        }
+                val xCoords = FloatArray(count) { i -> padHPx + (i.toFloat() / (count - 1).toFloat()) * chartW }
+                val yCoords = FloatArray(count) { i ->
+                    val norm = (points[i].value / denom).coerceIn(0.0, 1.0)
+                    padTop + chartH * (1f - norm.toFloat())
+                }
+                val pointColors = Array(count) { i ->
+                    aqiCategoryInfo(points[i].value.roundToInt(), aqiScale).third
+                }
 
-        val maxVal = (points.maxOf { it.value }).coerceAtLeast(
-            if (aqiScale == AqiScale.EUROPEAN) 60.0 else 100.0,
-        ) * 1.12
-        val minVal = 0.0
+                val fillPath = Path().apply {
+                    moveTo(xCoords[0], padTop + chartH)
+                    for (i in 0 until count) lineTo(xCoords[i], yCoords[i])
+                    lineTo(xCoords[count - 1], padTop + chartH)
+                    close()
+                }
 
-        fun xFor(i: Int): Float = padHPx + (i.toFloat() / (count - 1).toFloat()) * chartW
-        fun yFor(v: Double): Float {
-            val norm = ((v - minVal) / (maxVal - minVal).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
-            return padTop + chartH * (1f - norm.toFloat())
-        }
+                val labelStyle = TextStyle(color = indicatorColor.copy(alpha = 0.88f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                val activeStyle = TextStyle(color = indicatorColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                val dp6 = 6.dp.toPx()
+                val cachedAnchors = anchorIndices.map { idx ->
+                    val v = points[idx].value.roundToInt().toString()
+                    val cx = xCoords[idx]
+                    val cy = yCoords[idx]
+                    val normM = textMeasurer.measure(v, labelStyle)
+                    val actM = textMeasurer.measure(v, activeStyle)
+                    CachedAqiAnchor(
+                        idx = idx,
+                        cx = cx,
+                        cy = cy,
+                        dotColor = pointColors[idx],
+                        normalLabel = normM,
+                        activeLabel = actM,
+                        normalPos = Offset(
+                            (cx - normM.size.width * 0.5f).coerceIn(2f, (size.width - normM.size.width - 2f).coerceAtLeast(2f)),
+                            (cy - normM.size.height - dp6).coerceAtLeast(1f),
+                        ),
+                        activePos = Offset(
+                            (cx - actM.size.width * 0.5f).coerceIn(2f, (size.width - actM.size.width - 2f).coerceAtLeast(2f)),
+                            (cy - actM.size.height - dp6).coerceAtLeast(1f),
+                        ),
+                    )
+                }
 
-        // Fill under curve with subtle tint
-        val selectedColor = aqiCategoryInfo(points[selectedIndex].value.roundToInt(), aqiScale).third
-        val fillPath = Path().apply {
-            moveTo(xFor(0), padTop + chartH)
-            for (i in 0 until count) lineTo(xFor(i), yFor(points[i].value))
-            lineTo(xFor(count - 1), padTop + chartH)
-            close()
-        }
-        drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(
-                listOf(selectedColor.copy(alpha = 0.25f), Color.Transparent),
-                startY = padTop,
-                endY = padTop + chartH,
-            ),
-        )
+                // Cache a vertical fill brush per distinct category color present in this series
+                val fillBrushByColor = HashMap<Color, Brush>()
+                for (c in pointColors) {
+                    if (!fillBrushByColor.containsKey(c)) {
+                        fillBrushByColor[c] = Brush.verticalGradient(
+                            listOf(c.copy(alpha = 0.25f), Color.Transparent),
+                            startY = padTop,
+                            endY = padTop + chartH,
+                        )
+                    }
+                }
+                val cursorLineColor = indicatorColor.copy(alpha = 0.45f)
 
-        // Color-coded segments along the AQI curve
-        for (i in 1 until count) {
-            val segColor = aqiCategoryInfo(points[i].value.roundToInt(), aqiScale).third
-            drawLine(
-                color = segColor,
-                start = Offset(xFor(i - 1), yFor(points[i - 1].value)),
-                end = Offset(xFor(i), yFor(points[i].value)),
-                strokeWidth = 4.5f,
-                cap = StrokeCap.Round,
-            )
-        }
+                onDrawBehind {
+                    val activeIdx = latestSelectedIndex.value.coerceIn(0, count - 1)
+                    for (step in 0..2) {
+                        val y = padTop + chartH * (step / 2f)
+                        drawLine(gridColor, Offset(padHPx, y), Offset(padHPx + chartW, y), 1.2f)
+                    }
 
-        // Anchor point dots and numeric labels
-        val labelStyle = TextStyle(color = indicatorColor.copy(alpha = 0.88f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
-        val activeStyle = TextStyle(color = indicatorColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        anchorIndices.forEach { idx ->
-            val v = points[idx].value
-            val cx = xFor(idx)
-            val cy = yFor(v)
-            val dotColor = aqiCategoryInfo(v.roundToInt(), aqiScale).third
-            val isSelected = idx == selectedIndex
-            if (!isSelected) {
-                drawCircle(color = dotColor, radius = 4f, center = Offset(cx, cy))
-            }
-            val measured = textMeasurer.measure("${v.roundToInt()}", if (isSelected) activeStyle else labelStyle)
-            val tx = (cx - measured.size.width * 0.5f).coerceIn(2f, (size.width - measured.size.width - 2f).coerceAtLeast(2f))
-            val ty = (cy - measured.size.height - 6.dp.toPx()).coerceAtLeast(1f)
-            drawText(measured, topLeft = Offset(tx, ty))
-        }
+                    val selectedColor = pointColors[activeIdx]
+                    fillBrushByColor[selectedColor]?.let { fillBrush ->
+                        drawPath(path = fillPath, brush = fillBrush)
+                    }
 
-        // Scrub cursor & glowing selected marker
-        val selX = xFor(selectedIndex)
-        val selY = yFor(points[selectedIndex].value)
-        drawLine(
-            color = indicatorColor.copy(alpha = 0.45f),
-            start = Offset(selX, padTop),
-            end = Offset(selX, padTop + chartH),
-            strokeWidth = 2f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-        )
-        drawCircle(selectedColor.copy(alpha = 0.30f), 12f, Offset(selX, selY))
-        drawCircle(indicatorColor, 5.5f, Offset(selX, selY))
-        drawCircle(selectedColor, 3.5f, Offset(selX, selY))
-    }
+                    // Color-coded segments along the AQI curve
+                    for (i in 1 until count) {
+                        drawLine(
+                            color = pointColors[i],
+                            start = Offset(xCoords[i - 1], yCoords[i - 1]),
+                            end = Offset(xCoords[i], yCoords[i]),
+                            strokeWidth = 4.5f,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+
+                    for (i in cachedAnchors.indices) {
+                        val a = cachedAnchors[i]
+                        val isSelected = a.idx == activeIdx
+                        if (!isSelected) {
+                            drawCircle(color = a.dotColor, radius = 4f, center = Offset(a.cx, a.cy))
+                            drawText(a.normalLabel, topLeft = a.normalPos)
+                        } else {
+                            drawText(a.activeLabel, topLeft = a.activePos)
+                        }
+                    }
+
+                    // Scrub cursor & glowing selected marker
+                    val selX = xCoords[activeIdx]
+                    val selY = yCoords[activeIdx]
+                    drawLine(
+                        color = cursorLineColor,
+                        start = Offset(selX, padTop),
+                        end = Offset(selX, padTop + chartH),
+                        strokeWidth = 2f,
+                        pathEffect = BentoDashEffect,
+                    )
+                    val selCenter = Offset(selX, selY)
+                    drawCircle(selectedColor.copy(alpha = 0.30f), 12f, selCenter)
+                    drawCircle(indicatorColor, 5.5f, selCenter)
+                    drawCircle(selectedColor, 3.5f, selCenter)
+                }
+            },
+    )
 }
 
 private fun aqiCategoryInfo(value: Int, scale: AqiScale): Triple<String, Float, Color> = when (scale) {
@@ -1135,40 +1216,54 @@ fun SunMoonCard(
     modifier: Modifier = Modifier,
     tomorrowDaily: DailyPoint? = null,
     dayAfterTomorrowDaily: DailyPoint? = null,
+    use24HourOverride: Boolean? = null,
+    localeOverride: Locale? = null,
+    liveNowEpochSecOverride: Long? = null,
 ) {
-    val context = LocalContext.current
-    val locale = LocalLocale.current.platformLocale
-    val use24Hour = remember(units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    val locale = localeOverride ?: LocalLocale.current.platformLocale
+    val use24Hour = use24HourOverride ?: run {
+        val context = LocalContext.current
+        remember(context, units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    }
     val textMeasurer = rememberTextMeasurer()
 
     var showTomorrow by remember { mutableStateOf(value = false) }
     var detailsExpanded by remember { mutableStateOf(value = false) }
     var moonDetailsExpanded by remember { mutableStateOf(value = false) }
 
-    // Keep live clock current across background/foreground resume and minute boundaries
-    var liveNowEpochSec by remember(nowEpochSec) {
-        mutableLongStateOf(maxOf(Instant.now().epochSecond, nowEpochSec))
-    }
-    LifecycleResumeEffect(nowEpochSec) {
-        liveNowEpochSec = maxOf(Instant.now().epochSecond, nowEpochSec)
-        onPauseOrDispose {}
-    }
-    LaunchedEffect(nowEpochSec) {
-        while (true) {
-            delay(1.minutes)
-            liveNowEpochSec = maxOf(Instant.now().epochSecond, nowEpochSec)
+    // Reuse page-level lifecycle-aware clock when provided; otherwise run a local STARTED-scoped clock.
+    val liveNowEpochSec: Long = if (liveNowEpochSecOverride != null) {
+        liveNowEpochSecOverride
+    } else {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        var localNow by remember(nowEpochSec) {
+            mutableLongStateOf(maxOf(Instant.now().epochSecond, nowEpochSec))
         }
+        LaunchedEffect(nowEpochSec, lifecycleOwner) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                localNow = maxOf(Instant.now().epochSecond, nowEpochSec)
+                while (true) {
+                    delay(1.minutes)
+                    localNow = maxOf(Instant.now().epochSecond, nowEpochSec)
+                }
+            }
+        }
+        localNow
     }
 
-    // Transparently enrich today's data so -4°/-8° golden/blue bounds and moonrise/moonset are always present
-    val todaySunMoon = remember(sunMoon, latitude, longitude, nowEpochSec, timezoneId) {
-        if ((sunMoon.morningGoldenHourStartEpochSec != null) &&
-            (sunMoon.eveningGoldenHourEndEpochSec != null) &&
-            (sunMoon.civilDawnEpochSec != null) &&
-            (sunMoon.nextMajorMoonPhaseName != null)
-        ) {
-            sunMoon
-        } else {
+    // Offload today enrichment + tomorrow ephemeris bisection loops off the Main Thread so scrolling
+    // into SunMoonCard never drops frames on lower-end CPUs. Keyed remember() ensures switching
+    // cities immediately resets to the new place's SunMoonData with zero stale cross-city flash.
+    val needsTodayEnrichment = (sunMoon.morningGoldenHourStartEpochSec == null) ||
+        (sunMoon.eveningGoldenHourEndEpochSec == null) ||
+        (sunMoon.civilDawnEpochSec == null) ||
+        (sunMoon.nextMajorMoonPhaseName == null)
+    var todaySunMoon by remember(sunMoon, latitude, longitude, nowEpochSec, timezoneId) {
+        mutableStateOf(sunMoon)
+    }
+    LaunchedEffect(sunMoon, needsTodayEnrichment, latitude, longitude, nowEpochSec, timezoneId) {
+        if (!needsTodayEnrichment) return@LaunchedEffect
+        todaySunMoon = withContext(Dispatchers.Default) {
             MeteorologyMath.buildSunMoonData(
                 nowEpochSec = nowEpochSec,
                 sunriseEpochSec = sunMoon.sunriseEpochSec,
@@ -1182,25 +1277,30 @@ fun SunMoonCard(
         }
     }
 
-    // Build tomorrow's Sun & Moon ephemeris from tomorrowDaily (or +24h fallback)
-    val tomorrowSunMoon = remember(todaySunMoon, tomorrowDaily, dayAfterTomorrowDaily, latitude, longitude, timezoneId) {
-        val tmrSunrise = tomorrowDaily?.sunriseEpochSec ?: (todaySunMoon.sunriseEpochSec + 86_400L)
-        val tmrSunset = tomorrowDaily?.sunsetEpochSec ?: (todaySunMoon.sunsetEpochSec + 86_400L)
-        val tmrDaylight = tomorrowDaily?.daylightDurationSec ?: (tmrSunset - tmrSunrise)
-        val tmrRefNow = tmrSunrise + ((tmrSunset - tmrSunrise) / 2L)
-        MeteorologyMath.buildSunMoonData(
-            nowEpochSec = tmrRefNow,
-            sunriseEpochSec = tmrSunrise,
-            sunsetEpochSec = tmrSunset,
-            daylightDurationSec = tmrDaylight,
-            tomorrowDaylightDurationSec = dayAfterTomorrowDaily?.daylightDurationSec,
-            latitude = latitude,
-            longitude = longitude,
-            timezoneId = timezoneId,
-        )
+    val tmrSunrise = tomorrowDaily?.sunriseEpochSec ?: (sunMoon.sunriseEpochSec + 86_400L)
+    val tmrSunset = tomorrowDaily?.sunsetEpochSec ?: (sunMoon.sunsetEpochSec + 86_400L)
+    val tmrDaylight = tomorrowDaily?.daylightDurationSec ?: (tmrSunset - tmrSunrise)
+    val dayAfterDaylight = dayAfterTomorrowDaily?.daylightDurationSec
+    var tomorrowSunMoon by remember(tmrSunrise, tmrSunset, tmrDaylight, dayAfterDaylight, latitude, longitude, timezoneId) {
+        mutableStateOf<SunMoonData?>(null)
+    }
+    LaunchedEffect(tmrSunrise, tmrSunset, tmrDaylight, dayAfterDaylight, latitude, longitude, timezoneId) {
+        tomorrowSunMoon = withContext(Dispatchers.Default) {
+            val tmrRefNow = tmrSunrise + ((tmrSunset - tmrSunrise) / 2L)
+            MeteorologyMath.buildSunMoonData(
+                nowEpochSec = tmrRefNow,
+                sunriseEpochSec = tmrSunrise,
+                sunsetEpochSec = tmrSunset,
+                daylightDurationSec = tmrDaylight,
+                tomorrowDaylightDurationSec = dayAfterDaylight,
+                latitude = latitude,
+                longitude = longitude,
+                timezoneId = timezoneId,
+            )
+        }
     }
 
-    val activeSunMoon = if (showTomorrow && (tomorrowSunMoon != null)) tomorrowSunMoon else todaySunMoon
+    val activeSunMoon = (if (showTomorrow) tomorrowSunMoon else null) ?: todaySunMoon
     val hasCoords = latitude.isFinite() && longitude.isFinite()
 
     // Daylight + twilight focused time window with 5 round-hour X-axis ticks
@@ -1217,26 +1317,43 @@ fun SunMoonCard(
     val sunsetFrac = toFrac(activeSunMoon.sunsetEpochSec).coerceIn(0f, 1f)
     val noonFrac = toFrac(activeSunMoon.solarNoonEpochSec).coerceIn(0f, 1f)
 
-    // Pre-sample 121 points along the real solar elevation curve outside draw phase
-    val altitudeSamples = remember(windowStart, windowSpanSec, latitude, longitude, sunriseFrac, sunsetFrac, hasCoords) {
-        val sampleCount = 120
+    // Pre-sample 121 points along the real solar elevation curve off the Main Thread, using a
+    // single solar-noon altitude call to scale the first-frame fallback accurately (no 45° flash).
+    val fallbackPeakDeg = remember(activeSunMoon.solarNoonEpochSec, latitude, longitude, hasCoords) {
+        if (hasCoords) {
+            MeteorologyMath.solarAltitudeDeg(activeSunMoon.solarNoonEpochSec, latitude, longitude).toFloat()
+        } else {
+            45f
+        }
+    }
+    val initialFallbackSamples = remember(sunriseFrac, sunsetFrac, noonFrac, fallbackPeakDeg) {
+        val sampleCount = 48
+        val halfDay = ((sunsetFrac - sunriseFrac) * 0.5f).coerceIn(0.08f, 0.48f)
+        val cosHalf = cos(halfDay * 2.0 * PI).toFloat()
         FloatArray(sampleCount + 1) { i ->
-            if (hasCoords) {
-                val epoch = windowStart + (windowSpanSec * i) / sampleCount
-                MeteorologyMath.solarAltitudeDeg(epoch, latitude, longitude).toFloat()
+            val f = i.toFloat() / sampleCount.toFloat()
+            val c = cos((f - noonFrac) * 2.0 * PI).toFloat()
+            if ((c >= cosHalf) && (fallbackPeakDeg > 0f)) {
+                ((c - cosHalf) / (1f - cosHalf).coerceAtLeast(0.05f)) * fallbackPeakDeg
             } else {
-                val f = i.toFloat() / sampleCount.toFloat()
-                val halfDay = ((sunsetFrac - sunriseFrac) * 0.5f).coerceIn(0.08f, 0.48f)
-                val cosHalf = cos(halfDay * 2.0 * PI).toFloat()
-                val c = cos((f - noonFrac) * 2.0 * PI).toFloat()
-                if (c >= cosHalf) {
-                    ((c - cosHalf) / (1f - cosHalf).coerceAtLeast(0.05f)) * 45f
-                } else {
-                    -((cosHalf - c) / (cosHalf + 1f).coerceAtLeast(0.05f)) * 18f
-                }
+                -((cosHalf - c) / (cosHalf + 1f).coerceAtLeast(0.05f)) * 18f
             }
         }
     }
+    var exactAltitudeSamples by remember(windowStart, windowSpanSec, latitude, longitude, hasCoords) {
+        mutableStateOf<FloatArray?>(null)
+    }
+    LaunchedEffect(windowStart, windowSpanSec, latitude, longitude, hasCoords) {
+        if (!hasCoords) return@LaunchedEffect
+        exactAltitudeSamples = withContext(Dispatchers.Default) {
+            val sampleCount = 120
+            FloatArray(sampleCount + 1) { i ->
+                val epoch = windowStart + (windowSpanSec * i) / sampleCount
+                MeteorologyMath.solarAltitudeDeg(epoch, latitude, longitude).toFloat()
+            }
+        }
+    }
+    val altitudeSamples = exactAltitudeSamples ?: initialFallbackSamples
     val actualPeakAltDeg = remember(altitudeSamples) { altitudeSamples.maxOrNull() ?: 20f }
 
     val solarStatus = remember(liveNowEpochSec, todaySunMoon, tomorrowSunMoon, latitude, longitude) {
@@ -1249,13 +1366,34 @@ fun SunMoonCard(
         )
     }
 
-    val moonStatus = remember(liveNowEpochSec, latitude, longitude, hasCoords) {
-        if (hasCoords) {
-            MeteorologyMath.computeMoonStatus(liveNowEpochSec, latitude, longitude)
-        } else {
-            null
-        }
+    // Cache lunar rise/set scan across minute ticks until the next crossing passes, clock moves
+    // backward, or 1 hour elapses when no crossing occurs within 26h (polar regions).
+    // Keying the effect on liveNowEpochSec guarantees recovery if a tick lands on the rounded
+    // bisection boundary (where computeMoonStatus can return nextEventEpochSec == liveNowEpochSec).
+    var cachedMoonStatus by remember(latitude, longitude, hasCoords) {
+        mutableStateOf<MeteorologyMath.MoonStatus?>(null)
     }
+    var cachedMoonAtEpochSec by remember(latitude, longitude, hasCoords) {
+        mutableLongStateOf(Long.MIN_VALUE)
+    }
+    LaunchedEffect(latitude, longitude, hasCoords, liveNowEpochSec) {
+        if (!hasCoords) return@LaunchedEffect
+        val existing = cachedMoonStatus
+        val nextEvent = existing?.nextEventEpochSec
+        val isStillValid = (existing != null) &&
+            (cachedMoonAtEpochSec <= liveNowEpochSec) &&
+            if (nextEvent != null) {
+                liveNowEpochSec < nextEvent
+            } else {
+                (liveNowEpochSec - cachedMoonAtEpochSec) < 3600L
+            }
+        if (isStillValid) return@LaunchedEffect
+        cachedMoonStatus = withContext(Dispatchers.Default) {
+            MeteorologyMath.computeMoonStatus(liveNowEpochSec, latitude, longitude)
+        }
+        cachedMoonAtEpochSec = liveNowEpochSec
+    }
+    val moonStatus = cachedMoonStatus
 
     val moonPosEpoch = if (showTomorrow) liveNowEpochSec + 86_400L else liveNowEpochSec
     val moonPosition = remember(moonPosEpoch, latitude, longitude, hasCoords) {
@@ -1408,318 +1546,309 @@ fun SunMoonCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 4. Solar Elevation Arch & Horizontal Twilight Bands Canvas
+            // 4. Solar Elevation Arch & Horizontal Twilight Bands Canvas (static geometry cached via drawWithCache)
             val yMaxDeg = remember(actualPeakAltDeg) { maxOf(actualPeakAltDeg * 1.18f, 16f) }
             val nowInWindow = (!showTomorrow) && (liveNowEpochSec in windowStart..chartWindow.endEpochSec)
             val nowFrac = toFrac(liveNowEpochSec).coerceIn(0f, 1f)
             val nowAltDeg = solarStatus.altitudeDeg.toFloat()
 
+            val latestNowInWindow = rememberUpdatedState(nowInWindow)
+            val latestNowFrac = rememberUpdatedState(nowFrac)
+            val latestNowAltDeg = rememberUpdatedState(nowAltDeg)
+
             val sunriseStr = fmtTime(activeSunMoon.sunriseEpochSec)
             val sunsetStr = fmtTime(activeSunMoon.sunsetEpochSec)
             val daylightStr = "${TimeFormatHelper.formatDurationHoursMinutes(activeSunMoon.daylightDurationSec)} daylight"
 
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(172.dp),
-            ) {
-                val plotLeft = 0f
-                val plotRight = size.width
-                val plotW = (plotRight - plotLeft).coerceAtLeast(1f)
-                val padTop = 22.dp.toPx()
-                val plotBottom = size.height - 2.dp.toPx()
-                val plotH = (plotBottom - padTop).coerceAtLeast(1f)
-                // Upper 46% for positive elevation arch; lower 54% gives Civil / Nautical / Astro clear bands
-                val horizonY = padTop + plotH * 0.46f
-                val belowHorizonH = (plotBottom - horizonY).coerceAtLeast(1f)
+                    .height(172.dp)
+                    .drawWithCache {
+                        val plotLeft = 0f
+                        val plotRight = size.width
+                        val plotW = (plotRight - plotLeft).coerceAtLeast(1f)
+                        val padTop = 22.dp.toPx()
+                        val plotBottom = size.height - 2.dp.toPx()
+                        val plotH = (plotBottom - padTop).coerceAtLeast(1f)
+                        val horizonY = padTop + plotH * 0.46f
+                        val belowHorizonH = (plotBottom - horizonY).coerceAtLeast(1f)
 
-                fun xAt(f: Float): Float = plotLeft + f.coerceIn(0f, 1f) * plotW
-                // Align apparent sunrise/sunset (-0.833° geometric) cleanly with the 0° visual horizon
-                // while keeping -18°/-12°/-6°/-4°/+6° and peak elevations untouched.
-                fun visualChartAltDeg(geomAlt: Float): Float = when {
-                    geomAlt <= -4f || geomAlt >= 6f -> geomAlt
-                    geomAlt < -0.833f -> -4f + ((geomAlt + 4f) / 3.167f) * 4f
-                    else -> ((geomAlt + 0.833f) / 6.833f) * 6f
-                }
-                fun yAtDeg(altDeg: Float): Float = if (altDeg >= 0f) {
-                    val norm = (altDeg / yMaxDeg).coerceIn(0f, 1f)
-                    horizonY - norm * (horizonY - padTop)
-                } else {
-                    val norm = ((-altDeg) / 24f).coerceIn(0f, 1.15f)
-                    horizonY + norm * belowHorizonH
-                }
-
-                val yCivilBottom = yAtDeg(-6f)
-                val yNauticalBottom = yAtDeg(-12f)
-                val yAstroBottom = yAtDeg(-18f)
-
-                // 4a. Horizontal twilight bands below horizon (0° -> -6° -> -12° -> -18° -> night)
-                drawRect(
-                    color = Color(0x2A7889C2),
-                    topLeft = Offset(plotLeft, horizonY),
-                    size = Size(plotW, (yCivilBottom - horizonY).coerceAtLeast(1f)),
-                )
-                drawRect(
-                    color = Color(0x225868A1),
-                    topLeft = Offset(plotLeft, yCivilBottom),
-                    size = Size(plotW, (yNauticalBottom - yCivilBottom).coerceAtLeast(1f)),
-                )
-                drawRect(
-                    color = Color(0x1B3C4B80),
-                    topLeft = Offset(plotLeft, yNauticalBottom),
-                    size = Size(plotW, (yAstroBottom - yNauticalBottom).coerceAtLeast(1f)),
-                )
-                drawRect(
-                    color = Color(0x160C142B),
-                    topLeft = Offset(plotLeft, yAstroBottom),
-                    size = Size(plotW, (plotBottom - yAstroBottom).coerceAtLeast(1f)),
-                )
-
-                // Subtle horizontal band dividers (matches HourlyEnsemble & AQI gridlines)
-                val dividerColor = contentColor.copy(alpha = 0.12f)
-                drawLine(dividerColor, Offset(plotLeft, yCivilBottom), Offset(plotRight, yCivilBottom), strokeWidth = 1.2f)
-                drawLine(dividerColor, Offset(plotLeft, yNauticalBottom), Offset(plotRight, yNauticalBottom), strokeWidth = 1.2f)
-                drawLine(dividerColor, Offset(plotLeft, yAstroBottom), Offset(plotRight, yAstroBottom), strokeWidth = 1.2f)
-
-                // Dashed 0° horizon line (matches other graphs' 6px dashed reference style)
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-                drawLine(
-                    color = contentColor.copy(alpha = 0.32f),
-                    start = Offset(plotLeft, horizonY),
-                    end = Offset(plotRight, horizonY),
-                    strokeWidth = 1.5f,
-                    pathEffect = dashEffect,
-                )
-
-                // Left-aligned subtle band labels ("Civil", "Nautical", "Astro")
-                val bandLabelStyle = TextStyle(
-                    color = secondaryContentColor.copy(alpha = 0.85f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Normal,
-                )
-                val bandLabelLeft = 6.dp.toPx()
-                val civilLabel = textMeasurer.measure("Civil", bandLabelStyle)
-                drawText(
-                    civilLabel,
-                    topLeft = Offset(bandLabelLeft, ((horizonY + yCivilBottom) - civilLabel.size.height) * 0.5f),
-                )
-                val nauticalLabel = textMeasurer.measure("Nautical", bandLabelStyle)
-                drawText(
-                    nauticalLabel,
-                    topLeft = Offset(bandLabelLeft, ((yCivilBottom + yNauticalBottom) - nauticalLabel.size.height) * 0.5f),
-                )
-                val astroLabel = textMeasurer.measure("Astro", bandLabelStyle)
-                drawText(
-                    astroLabel,
-                    topLeft = Offset(bandLabelLeft, ((yNauticalBottom + yAstroBottom) - astroLabel.size.height) * 0.5f),
-                )
-
-                // Centered daylight duration label directly below the horizon under the arch
-                val daylightLabel = textMeasurer.measure(
-                    daylightStr,
-                    TextStyle(
-                        color = contentColor.copy(alpha = 0.86f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                )
-                val noonX = xAt(noonFrac)
-                val minDaylightX = bandLabelLeft + civilLabel.size.width + 10.dp.toPx()
-                val daylightX = (noonX - daylightLabel.size.width * 0.5f)
-                    .coerceIn(minDaylightX, (plotRight - daylightLabel.size.width - 4.dp.toPx()).coerceAtLeast(minDaylightX))
-                drawText(
-                    daylightLabel,
-                    topLeft = Offset(daylightX, ((horizonY + yCivilBottom) - daylightLabel.size.height) * 0.5f),
-                )
-
-                // 4b. Soft warm arch fill above horizon + multi-segment solar elevation curve
-                val sampleCount = altitudeSamples.size - 1
-                if (sampleCount >= 2) {
-                    clipRect(left = plotLeft, top = 0f, right = plotRight, bottom = plotBottom) {
-                        val dayFillPath = Path().apply {
-                            var started = false
-                            for (i in 0..sampleCount) {
-                                val vAlt = visualChartAltDeg(altitudeSamples[i])
-                                if (vAlt >= 0f) {
-                                    val x = xAt(i.toFloat() / sampleCount.toFloat())
-                                    val y = yAtDeg(vAlt)
-                                    if (!started) {
-                                        moveTo(xAt(sunriseFrac), horizonY)
-                                        lineTo(x, y)
-                                        started = true
-                                    } else {
-                                        lineTo(x, y)
-                                    }
-                                }
-                            }
-                            if (started) {
-                                lineTo(xAt(sunsetFrac), horizonY)
-                                close()
-                            }
+                        fun xAt(f: Float): Float = plotLeft + f.coerceIn(0f, 1f) * plotW
+                        fun visualChartAltDeg(geomAlt: Float): Float = when {
+                            geomAlt <= -4f || geomAlt >= 6f -> geomAlt
+                            geomAlt < -0.833f -> -4f + ((geomAlt + 4f) / 3.167f) * 4f
+                            else -> ((geomAlt + 0.833f) / 6.833f) * 6f
                         }
-                        drawPath(
-                            path = dayFillPath,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(SunAngleColor.copy(alpha = 0.22f), SunAngleColor.copy(alpha = 0.02f)),
-                                startY = padTop,
-                                endY = horizonY,
+                        fun yAtDeg(altDeg: Float): Float = if (altDeg >= 0f) {
+                            val norm = (altDeg / yMaxDeg).coerceIn(0f, 1f)
+                            horizonY - norm * (horizonY - padTop)
+                        } else {
+                            val norm = ((-altDeg) / 24f).coerceIn(0f, 1.15f)
+                            horizonY + norm * belowHorizonH
+                        }
+
+                        val yCivilBottom = yAtDeg(-6f)
+                        val yNauticalBottom = yAtDeg(-12f)
+                        val yAstroBottom = yAtDeg(-18f)
+
+                        val dividerColor = contentColor.copy(alpha = 0.12f)
+                        val horizonLineColor = contentColor.copy(alpha = 0.32f)
+
+                        val bandLabelStyle = TextStyle(
+                            color = secondaryContentColor.copy(alpha = 0.85f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        val bandLabelLeft = 6.dp.toPx()
+                        val civilLabel = textMeasurer.measure("Civil", bandLabelStyle)
+                        val nauticalLabel = textMeasurer.measure("Nautical", bandLabelStyle)
+                        val astroLabel = textMeasurer.measure("Astro", bandLabelStyle)
+
+                        val daylightLabel = textMeasurer.measure(
+                            daylightStr,
+                            TextStyle(
+                                color = contentColor.copy(alpha = 0.86f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
                             ),
                         )
+                        val noonX = xAt(noonFrac)
+                        val minDaylightX = bandLabelLeft + civilLabel.size.width + 10.dp.toPx()
+                        val daylightX = (noonX - daylightLabel.size.width * 0.5f)
+                            .coerceIn(minDaylightX, (plotRight - daylightLabel.size.width - 4.dp.toPx()).coerceAtLeast(minDaylightX))
 
-                        // Match the sleek stroke weights of HourlyEnsemble, DailyForecast & AQI charts
-                        val baseStrokePx = 4.5f
-                        val highlightStrokePx = 5.5f
-                        val glowStrokePx = 11f
-
-                        for (i in 1..sampleCount) {
-                            val f0 = (i - 1).toFloat() / sampleCount.toFloat()
-                            val f1 = i.toFloat() / sampleCount.toFloat()
-                            val a0 = altitudeSamples[i - 1]
-                            val a1 = altitudeSamples[i]
-                            if ((a0 < -25f) && (a1 < -25f)) continue
-                            val midAlt = (a0 + a1) * 0.5f
-                            val p0 = Offset(xAt(f0), yAtDeg(visualChartAltDeg(a0)))
-                            val p1 = Offset(xAt(f1), yAtDeg(visualChartAltDeg(a1)))
-
-                            when (midAlt) {
-                                // Golden hour highlight (-4° to +6°)
-                                in -4f..6f -> {
-                                    drawLine(GoldenHourColor.copy(alpha = 0.28f), p0, p1, strokeWidth = glowStrokePx, cap = StrokeCap.Round)
-                                    drawLine(GoldenHourColor, p0, p1, strokeWidth = highlightStrokePx, cap = StrokeCap.Round)
+                        val sampleCount = altitudeSamples.size - 1
+                        val dayFillPath = if (sampleCount >= 2) {
+                            Path().apply {
+                                var started = false
+                                for (i in 0..sampleCount) {
+                                    val vAlt = visualChartAltDeg(altitudeSamples[i])
+                                    if (vAlt >= 0f) {
+                                        val x = xAt(i.toFloat() / sampleCount.toFloat())
+                                        val y = yAtDeg(vAlt)
+                                        if (!started) {
+                                            moveTo(xAt(sunriseFrac), horizonY)
+                                            lineTo(x, y)
+                                            started = true
+                                        } else {
+                                            lineTo(x, y)
+                                        }
+                                    }
                                 }
-                                // Blue hour highlight (-8° to -4°)
-                                in -8f..-4f -> {
-                                    drawLine(BlueHourColor.copy(alpha = 0.28f), p0, p1, strokeWidth = glowStrokePx, cap = StrokeCap.Round)
-                                    drawLine(BlueHourColor, p0, p1, strokeWidth = highlightStrokePx, cap = StrokeCap.Round)
-                                }
-                                // Daylight above +6°
-                                in 6f..90f -> {
-                                    drawLine(SunAngleColor, p0, p1, strokeWidth = baseStrokePx, cap = StrokeCap.Round)
-                                }
-                                // Deep twilight / night below -8° (subdued so Golden & Blue highlights pop)
-                                else -> {
-                                    drawLine(SunAngleColor.copy(alpha = 0.58f), p0, p1, strokeWidth = baseStrokePx, cap = StrokeCap.Round)
+                                if (started) {
+                                    lineTo(xAt(sunsetFrac), horizonY)
+                                    close()
                                 }
                             }
-                        }
-                    }
-                }
+                        } else null
 
-                // 4c. Peak elevation label right above solar noon apex
-                if (actualPeakAltDeg > -18f) {
-                    val peakLabel = textMeasurer.measure(
-                        "${actualPeakAltDeg.roundToInt()}°",
-                        TextStyle(
+                        val dayFillBrush = Brush.verticalGradient(
+                            colors = listOf(SunAngleColor.copy(alpha = 0.22f), SunAngleColor.copy(alpha = 0.02f)),
+                            startY = padTop,
+                            endY = horizonY,
+                        )
+
+                        // Precompute sample screen coordinates once per layout/data change
+                        val sampleXs = FloatArray(altitudeSamples.size) { i ->
+                            xAt(if (sampleCount > 0) i.toFloat() / sampleCount.toFloat() else 0f)
+                        }
+                        val sampleYs = FloatArray(altitudeSamples.size) { i ->
+                            yAtDeg(visualChartAltDeg(altitudeSamples[i]))
+                        }
+
+                        val peakLabel = if (actualPeakAltDeg > -18f) {
+                            textMeasurer.measure(
+                                "${actualPeakAltDeg.roundToInt()}°",
+                                TextStyle(
+                                    color = contentColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        } else null
+                        val peakY = yAtDeg(visualChartAltDeg(actualPeakAltDeg))
+                        val peakPos = peakLabel?.let {
+                            Offset(
+                                (noonX - it.size.width * 0.5f).coerceIn(2f, (plotRight - it.size.width - 2f).coerceAtLeast(2f)),
+                                (peakY - it.size.height - 6.dp.toPx()).coerceAtLeast(0f),
+                            )
+                        }
+
+                        val sunriseX = xAt(sunriseFrac)
+                        val sunsetX = xAt(sunsetFrac)
+                        val timeLabelStyle = TextStyle(
                             color = contentColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                        ),
-                    )
-                    val peakY = yAtDeg(visualChartAltDeg(actualPeakAltDeg))
-                    drawText(
-                        peakLabel,
-                        topLeft = Offset(
-                            (noonX - peakLabel.size.width * 0.5f).coerceIn(2f, (plotRight - peakLabel.size.width - 2f).coerceAtLeast(2f)),
-                            (peakY - peakLabel.size.height - 6.dp.toPx()).coerceAtLeast(0f),
-                        ),
-                    )
-                }
+                        )
+                        val srMeasure = textMeasurer.measure(sunriseStr, timeLabelStyle)
+                        val srPos = Offset(
+                            (sunriseX - srMeasure.size.width - 8.dp.toPx())
+                                .coerceIn(2.dp.toPx(), (plotRight - srMeasure.size.width - 2.dp.toPx()).coerceAtLeast(2.dp.toPx())),
+                            (horizonY - srMeasure.size.height - 6.dp.toPx()).coerceAtLeast(padTop),
+                        )
+                        val ssMeasure = textMeasurer.measure(sunsetStr, timeLabelStyle)
+                        val ssPos = Offset(
+                            (sunsetX + 8.dp.toPx())
+                                .coerceIn(2.dp.toPx(), (plotRight - ssMeasure.size.width - 2.dp.toPx()).coerceAtLeast(2.dp.toPx())),
+                            (horizonY - ssMeasure.size.height - 6.dp.toPx()).coerceAtLeast(padTop),
+                        )
 
-                // 4d. Sunrise & Sunset horizon markers + outer timestamp labels
-                val sunriseX = xAt(sunriseFrac)
-                val sunsetX = xAt(sunsetFrac)
-                val timeLabelStyle = TextStyle(
-                    color = contentColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-
-                val srMeasure = textMeasurer.measure(sunriseStr, timeLabelStyle)
-                val srLabelX = (sunriseX - srMeasure.size.width - 8.dp.toPx())
-                    .coerceIn(2.dp.toPx(), (plotRight - srMeasure.size.width - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()))
-                val srLabelY = (horizonY - srMeasure.size.height - 6.dp.toPx()).coerceAtLeast(padTop)
-                drawText(srMeasure, topLeft = Offset(srLabelX, srLabelY))
-
-                val ssMeasure = textMeasurer.measure(sunsetStr, timeLabelStyle)
-                val ssLabelX = (sunsetX + 8.dp.toPx())
-                    .coerceIn(2.dp.toPx(), (plotRight - ssMeasure.size.width - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()))
-                val ssLabelY = (horizonY - ssMeasure.size.height - 6.dp.toPx()).coerceAtLeast(padTop)
-                drawText(ssMeasure, topLeft = Offset(ssLabelX, ssLabelY))
-
-                // Clean luminous anchor dots on horizon matching HourlyEnsemble / AQI charts
-                for (hx in listOf(sunriseX, sunsetX)) {
-                    drawCircle(color = GoldenHourColor, radius = 4.5f, center = Offset(hx, horizonY))
-                    drawCircle(color = contentColor.copy(alpha = 0.92f), radius = 2.1f, center = Offset(hx, horizonY))
-                }
-
-                // 4e. Live "Now" sun indicator + vertical drop line + live elevation angle
-                if (nowInWindow && (nowAltDeg >= -22f)) {
-                    val curX = xAt(nowFrac)
-                    val curY = yAtDeg(visualChartAltDeg(nowAltDeg)).coerceIn(padTop, plotBottom - 4.dp.toPx())
-
-                    // Vertical dashed drop guide to horizon (matching other graphs' scrub/active guide)
-                    drawLine(
-                        color = contentColor.copy(alpha = 0.35f),
-                        start = Offset(curX, curY),
-                        end = Offset(curX, horizonY),
-                        strokeWidth = 2f,
-                        pathEffect = dashEffect,
-                    )
-
-                    // Live elevation angle label placed toward the interior of the arch to avoid Sunrise/Sunset timestamps
-                    val curAltMeasure = textMeasurer.measure(
-                        "${nowAltDeg.roundToInt()}°",
-                        TextStyle(
+                        val curAltStyle = TextStyle(
                             color = contentColor.copy(alpha = 0.90f),
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
-                        ),
-                    )
-                    val placeOnRight = if (nowAltDeg >= -0.833f) {
-                        curX <= noonX
-                    } else {
-                        curX < (plotRight - curAltMeasure.size.width - 20.dp.toPx())
-                    }
-                    val curLabelX = (if (placeOnRight) {
-                        curX + 8.dp.toPx()
-                    } else {
-                        curX - curAltMeasure.size.width - 8.dp.toPx()
-                    }).coerceIn(2.dp.toPx(), (plotRight - curAltMeasure.size.width - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()))
-                    val curLabelY = if (nowAltDeg >= -0.833f) {
-                        ((curY + horizonY - curAltMeasure.size.height) * 0.5f)
-                            .coerceIn(padTop, (horizonY - curAltMeasure.size.height - 2.dp.toPx()).coerceAtLeast(padTop))
-                    } else {
-                        (curY - curAltMeasure.size.height - 8.dp.toPx()).coerceAtLeast(horizonY + 2.dp.toPx())
-                    }
-                    drawText(curAltMeasure, topLeft = Offset(curLabelX, curLabelY))
+                        )
+                        val dp2 = 2.dp.toPx()
+                        val dp4 = 4.dp.toPx()
+                        val dp8 = 8.dp.toPx()
+                        val dp20 = 20.dp.toPx()
+                        val goldenGlow = GoldenHourColor.copy(alpha = 0.28f)
+                        val blueGlow = BlueHourColor.copy(alpha = 0.28f)
+                        val nightAngleColor = SunAngleColor.copy(alpha = 0.58f)
+                        val anchorInnerColor = contentColor.copy(alpha = 0.92f)
+                        val dropLineColor = contentColor.copy(alpha = 0.35f)
 
-                    // Glowing active dot matching HourlyEnsemble & AQI selected indicator
-                    val curColor = when {
-                        nowAltDeg >= 6f -> SunAngleColor
-                        nowAltDeg >= -4f -> GoldenHourColor
-                        nowAltDeg >= -8f -> BlueHourColor
-                        else -> CivilTwilightColor
-                    }
-                    drawCircle(color = curColor.copy(alpha = 0.30f), radius = 12f, center = Offset(curX, curY))
-                    drawCircle(color = contentColor, radius = 5.5f, center = Offset(curX, curY))
-                    drawCircle(color = curColor, radius = 3.5f, center = Offset(curX, curY))
-                }
-            }
+                        onDrawBehind {
+                            drawRect(
+                                color = Color(0x2A7889C2),
+                                topLeft = Offset(plotLeft, horizonY),
+                                size = Size(plotW, (yCivilBottom - horizonY).coerceAtLeast(1f)),
+                            )
+                            drawRect(
+                                color = Color(0x225868A1),
+                                topLeft = Offset(plotLeft, yCivilBottom),
+                                size = Size(plotW, (yNauticalBottom - yCivilBottom).coerceAtLeast(1f)),
+                            )
+                            drawRect(
+                                color = Color(0x1B3C4B80),
+                                topLeft = Offset(plotLeft, yNauticalBottom),
+                                size = Size(plotW, (yAstroBottom - yNauticalBottom).coerceAtLeast(1f)),
+                            )
+                            drawRect(
+                                color = Color(0x160C142B),
+                                topLeft = Offset(plotLeft, yAstroBottom),
+                                size = Size(plotW, (plotBottom - yAstroBottom).coerceAtLeast(1f)),
+                            )
 
-            // 4f. X-axis round-hour time labels aligned directly beneath the Canvas
-            BoxWithConstraints(
+                            drawLine(dividerColor, Offset(plotLeft, yCivilBottom), Offset(plotRight, yCivilBottom), strokeWidth = 1.2f)
+                            drawLine(dividerColor, Offset(plotLeft, yNauticalBottom), Offset(plotRight, yNauticalBottom), strokeWidth = 1.2f)
+                            drawLine(dividerColor, Offset(plotLeft, yAstroBottom), Offset(plotRight, yAstroBottom), strokeWidth = 1.2f)
+
+                            drawLine(
+                                color = horizonLineColor,
+                                start = Offset(plotLeft, horizonY),
+                                end = Offset(plotRight, horizonY),
+                                strokeWidth = 1.5f,
+                                pathEffect = BentoDashEffect,
+                            )
+
+                            drawText(civilLabel, topLeft = Offset(bandLabelLeft, ((horizonY + yCivilBottom) - civilLabel.size.height) * 0.5f))
+                            drawText(nauticalLabel, topLeft = Offset(bandLabelLeft, ((yCivilBottom + yNauticalBottom) - nauticalLabel.size.height) * 0.5f))
+                            drawText(astroLabel, topLeft = Offset(bandLabelLeft, ((yNauticalBottom + yAstroBottom) - astroLabel.size.height) * 0.5f))
+                            drawText(daylightLabel, topLeft = Offset(daylightX, ((horizonY + yCivilBottom) - daylightLabel.size.height) * 0.5f))
+
+                            if (sampleCount >= 2) {
+                                clipRect(left = plotLeft, top = 0f, right = plotRight, bottom = plotBottom) {
+                                    if (dayFillPath != null) {
+                                        drawPath(path = dayFillPath, brush = dayFillBrush)
+                                    }
+                                    for (i in 1..sampleCount) {
+                                        val a0 = altitudeSamples[i - 1]
+                                        val a1 = altitudeSamples[i]
+                                        if ((a0 < -25f) && (a1 < -25f)) continue
+                                        val midAlt = (a0 + a1) * 0.5f
+                                        val p0 = Offset(sampleXs[i - 1], sampleYs[i - 1])
+                                        val p1 = Offset(sampleXs[i], sampleYs[i])
+                                        when (midAlt) {
+                                            in -4f..6f -> {
+                                                drawLine(goldenGlow, p0, p1, strokeWidth = 11f, cap = StrokeCap.Round)
+                                                drawLine(GoldenHourColor, p0, p1, strokeWidth = 5.5f, cap = StrokeCap.Round)
+                                            }
+                                            in -8f..-4f -> {
+                                                drawLine(blueGlow, p0, p1, strokeWidth = 11f, cap = StrokeCap.Round)
+                                                drawLine(BlueHourColor, p0, p1, strokeWidth = 5.5f, cap = StrokeCap.Round)
+                                            }
+                                            in 6f..90f -> {
+                                                drawLine(SunAngleColor, p0, p1, strokeWidth = 4.5f, cap = StrokeCap.Round)
+                                            }
+                                            else -> {
+                                                drawLine(nightAngleColor, p0, p1, strokeWidth = 4.5f, cap = StrokeCap.Round)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if ((peakLabel != null) && (peakPos != null)) {
+                                drawText(peakLabel, topLeft = peakPos)
+                            }
+                            drawText(srMeasure, topLeft = srPos)
+                            drawText(ssMeasure, topLeft = ssPos)
+
+                            drawCircle(color = GoldenHourColor, radius = 4.5f, center = Offset(sunriseX, horizonY))
+                            drawCircle(color = anchorInnerColor, radius = 2.1f, center = Offset(sunriseX, horizonY))
+                            drawCircle(color = GoldenHourColor, radius = 4.5f, center = Offset(sunsetX, horizonY))
+                            drawCircle(color = anchorInnerColor, radius = 2.1f, center = Offset(sunsetX, horizonY))
+
+                            val activeNowInWindow = latestNowInWindow.value
+                            val activeNowAltDeg = latestNowAltDeg.value
+                            if (activeNowInWindow && (activeNowAltDeg >= -22f)) {
+                                val curX = xAt(latestNowFrac.value)
+                                val curY = yAtDeg(visualChartAltDeg(activeNowAltDeg)).coerceIn(padTop, plotBottom - dp4)
+
+                                drawLine(
+                                    color = dropLineColor,
+                                    start = Offset(curX, curY),
+                                    end = Offset(curX, horizonY),
+                                    strokeWidth = 2f,
+                                    pathEffect = BentoDashEffect,
+                                )
+
+                                val curAltMeasure = textMeasurer.measure("${activeNowAltDeg.roundToInt()}°", curAltStyle)
+                                val placeOnRight = if (activeNowAltDeg >= -0.833f) {
+                                    curX <= noonX
+                                } else {
+                                    curX < (plotRight - curAltMeasure.size.width - dp20)
+                                }
+                                val curLabelX = (if (placeOnRight) {
+                                    curX + dp8
+                                } else {
+                                    curX - curAltMeasure.size.width - dp8
+                                }).coerceIn(dp2, (plotRight - curAltMeasure.size.width - dp2).coerceAtLeast(dp2))
+                                val curLabelY = if (activeNowAltDeg >= -0.833f) {
+                                    ((curY + horizonY - curAltMeasure.size.height) * 0.5f)
+                                        .coerceIn(padTop, (horizonY - curAltMeasure.size.height - dp2).coerceAtLeast(padTop))
+                                } else {
+                                    (curY - curAltMeasure.size.height - dp8).coerceAtLeast(horizonY + dp2)
+                                }
+                                drawText(curAltMeasure, topLeft = Offset(curLabelX, curLabelY))
+
+                                val curColor = when {
+                                    activeNowAltDeg >= 6f -> SunAngleColor
+                                    activeNowAltDeg >= -4f -> GoldenHourColor
+                                    activeNowAltDeg >= -8f -> BlueHourColor
+                                    else -> CivilTwilightColor
+                                }
+                                val curCenter = Offset(curX, curY)
+                                drawCircle(color = curColor.copy(alpha = 0.30f), radius = 12f, center = curCenter)
+                                drawCircle(color = contentColor, radius = 5.5f, center = curCenter)
+                                drawCircle(color = curColor, radius = 3.5f, center = curCenter)
+                            }
+                        }
+                    },
+            )
+
+            // 4f. X-axis round-hour time labels aligned directly beneath the Canvas (zero subcomposition)
+            val tickEpochs = chartWindow.tickEpochs
+            Layout(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
-            ) {
-                val density = LocalDensity.current
-                val totalW = with(density) { maxWidth.toPx() }
-                val labelHalfPx = with(density) { 26.dp.toPx() }
-                Box(modifier = Modifier.fillMaxWidth().height(16.dp)) {
-                    for (tickEpoch in chartWindow.tickEpochs) {
-                        val frac = toFrac(tickEpoch).coerceIn(0f, 1f)
-                        val centerPx = frac * totalW
-                        val xPx = (centerPx - labelHalfPx).coerceIn(0f, (totalW - labelHalfPx * 2f).coerceAtLeast(0f))
+                    .padding(top = 4.dp)
+                    .height(16.dp),
+                content = {
+                    for (tickEpoch in tickEpochs) {
                         Text(
                             text = TimeFormatHelper.formatHourShort(tickEpoch, timezoneId, use24Hour, locale),
                             style = MaterialTheme.typography.labelSmall,
@@ -1727,10 +1856,31 @@ fun SunMoonCard(
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier
-                                .width(52.dp)
-                                .offset { IntOffset(xPx.roundToInt(), 0) },
+                            modifier = Modifier.width(52.dp),
                         )
+                    }
+                },
+            ) { measurables, constraints ->
+                val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+                val placeables = measurables.map { it.measure(childConstraints) }
+                val width = if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth
+                } else {
+                    placeables.sumOf { it.width }.coerceAtLeast(constraints.minWidth)
+                }
+                val totalW = width.toFloat()
+                val height = if (constraints.hasBoundedHeight) {
+                    constraints.maxHeight
+                } else {
+                    placeables.maxOfOrNull { it.height } ?: 0
+                }
+                layout(width, height) {
+                    for (i in placeables.indices) {
+                        val frac = toFrac(tickEpochs[i]).coerceIn(0f, 1f)
+                        val centerPx = frac * totalW
+                        val pw = placeables[i].width.toFloat()
+                        val xPx = (centerPx - pw * 0.5f).coerceIn(0f, (totalW - pw).coerceAtLeast(0f))
+                        placeables[i].placeRelative(xPx.roundToInt(), 0)
                     }
                 }
             }
@@ -2302,19 +2452,23 @@ private fun SolarNoonGlyph(color: Color, modifier: Modifier = Modifier) {
 
 @Composable
 private fun FullDarkGlyph(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val r = size.minDimension * 0.40f
-        val cx = size.width * 0.52f
-        val cy = size.height * 0.5f
-        val path = Path().apply {
-            addOval(androidx.compose.ui.geometry.Rect(cx - r, cy - r, cx + r, cy + r))
-        }
-        val cutout = Path().apply {
-            addOval(androidx.compose.ui.geometry.Rect(cx - r * 0.35f, cy - r * 1.15f, cx + r * 1.35f, cy + r * 0.55f))
-        }
-        val crescent = Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, path, cutout)
-        drawPath(path = crescent, color = color)
-    }
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val r = size.minDimension * 0.40f
+            val cx = size.width * 0.52f
+            val cy = size.height * 0.5f
+            val path = Path().apply {
+                addOval(androidx.compose.ui.geometry.Rect(cx - r, cy - r, cx + r, cy + r))
+            }
+            val cutout = Path().apply {
+                addOval(androidx.compose.ui.geometry.Rect(cx - r * 0.35f, cy - r * 1.15f, cx + r * 1.35f, cy + r * 0.55f))
+            }
+            val crescent = Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, path, cutout)
+            onDrawBehind {
+                drawPath(path = crescent, color = color)
+            }
+        },
+    )
 }
 
 @Composable
@@ -2457,39 +2611,30 @@ private fun MoonPhaseDisc(
     rimColor: Color = Color(0x28FFFFFF),
     southernHemisphere: Boolean = false,
 ) {
-    Canvas(modifier = modifier) {
-        val r = size.minDimension * 0.46f
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val center = Offset(cx, cy)
-        val litMoon = Color(0xFFEAF0FB)
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val r = size.minDimension * 0.46f
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            val center = Offset(cx, cy)
+            val litMoon = Color(0xFFEAF0FB)
+            val rimStroke = Stroke(width = 1.dp.toPx())
 
-        // Unlit base disc + subtle outline so New Moon and crescent shadow stay clean on any background
-        drawCircle(color = darkMoonColor, radius = r, center = center)
-        drawCircle(color = rimColor, radius = r, center = center, style = Stroke(width = 1.dp.toPx()))
+            val f = ((phaseFraction % 1.0) + 1.0) % 1.0
+            val k = cos(2.0 * PI * f).toFloat() // +1 new, 0 quarter, -1 full
+            val illumination = (1f - k) * 0.5f
 
-        // Draw exact single-path illuminated silhouette (zero alpha-overdraw artifacts for crescents)
-        val f = ((phaseFraction % 1.0) + 1.0) % 1.0
-        val k = cos(2.0 * PI * f).toFloat() // +1 new, 0 quarter, -1 full
-        val illumination = (1f - k) * 0.5f
-
-        when {
-            illumination < 0.005f -> Unit // New Moon: dark disc only
-            illumination > 0.995f -> drawCircle(color = litMoon, radius = r, center = center)
-            else -> {
-                // Northern Hemisphere: Waxing lit on right, Waning lit on left; flipped south of the equator
+            val litPath = if (illumination in 0.005f..0.995f) {
                 val litRight = if (southernHemisphere) (f >= 0.5) else (f < 0.5)
                 val sign = if (litRight) 1f else -1f
                 val steps = 64
-                val litPath = Path().apply {
-                    // Outer circular limb from north pole (-PI/2) to south pole (+PI/2)
+                Path().apply {
                     for (i in 0..steps) {
                         val theta = -PI * 0.5 + PI * (i.toDouble() / steps.toDouble())
                         val x = cx + sign * r * cos(theta).toFloat()
                         val y = cy + r * sin(theta).toFloat()
                         if (i == 0) moveTo(x, y) else lineTo(x, y)
                     }
-                    // Inner elliptical terminator returning from south pole (+PI/2) to north pole (-PI/2)
                     for (i in steps downTo 0) {
                         val theta = -PI * 0.5 + PI * (i.toDouble() / steps.toDouble())
                         val x = cx + sign * (k * r) * cos(theta).toFloat()
@@ -2498,8 +2643,19 @@ private fun MoonPhaseDisc(
                     }
                     close()
                 }
-                drawPath(path = litPath, color = litMoon)
+            } else {
+                null
             }
-        }
-    }
+            val isFull = illumination > 0.995f
+
+            onDrawBehind {
+                drawCircle(color = darkMoonColor, radius = r, center = center)
+                drawCircle(color = rimColor, radius = r, center = center, style = rimStroke)
+                when {
+                    isFull -> drawCircle(color = litMoon, radius = r, center = center)
+                    litPath != null -> drawPath(path = litPath, color = litMoon)
+                }
+            }
+        },
+    )
 }

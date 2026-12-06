@@ -9,8 +9,25 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 object TimeFormatHelper {
+
+    private val utcZone: ZoneId = ZoneId.of("UTC")
+    private val zoneCache = ConcurrentHashMap<String, ZoneId>()
+    private val formatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
+
+    private fun resolveZone(timezoneId: String): ZoneId =
+        zoneCache.computeIfAbsent(timezoneId) { key ->
+            runCatching { ZoneId.of(key) }.getOrDefault(utcZone)
+        }
+
+    private fun cachedFormatter(pattern: String, locale: Locale): DateTimeFormatter {
+        val key = "$pattern|${locale.toLanguageTag()}"
+        return formatterCache.computeIfAbsent(key) {
+            DateTimeFormatter.ofPattern(pattern, locale)
+        }
+    }
 
     fun is24Hour(context: Context, preference: TimeFormatPreference): Boolean = when (preference) {
         TimeFormatPreference.HOUR_24 -> true
@@ -24,10 +41,10 @@ object TimeFormatHelper {
         use24Hour: Boolean,
         locale: Locale = Locale.getDefault(),
     ): String {
-        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val zone = resolveZone(timezoneId)
         val zdt = Instant.ofEpochSecond(epochSec).atZone(zone)
         val pattern = if (use24Hour) "HH:mm" else "ha"
-        return zdt.format(DateTimeFormatter.ofPattern(pattern, locale)).lowercase(locale)
+        return zdt.format(cachedFormatter(pattern, locale)).lowercase(locale)
     }
 
     fun formatTime(
@@ -36,10 +53,10 @@ object TimeFormatHelper {
         use24Hour: Boolean,
         locale: Locale = Locale.getDefault(),
     ): String {
-        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val zone = resolveZone(timezoneId)
         val zdt = Instant.ofEpochSecond(epochSec).atZone(zone)
         val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-        return zdt.format(DateTimeFormatter.ofPattern(pattern, locale))
+        return zdt.format(cachedFormatter(pattern, locale))
     }
 
     fun formatDayLabel(
@@ -59,7 +76,7 @@ object TimeFormatHelper {
         locale: Locale = Locale.getDefault(),
     ): String {
         val parsed = runCatching { LocalDate.parse(localDateIso) }.getOrNull() ?: return localDateIso
-        return parsed.format(DateTimeFormatter.ofPattern("d MMM", locale))
+        return parsed.format(cachedFormatter("d MMM", locale))
     }
 
     fun formatDateShortFromEpoch(
@@ -67,9 +84,9 @@ object TimeFormatHelper {
         timezoneId: String,
         locale: Locale = Locale.getDefault(),
     ): String {
-        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val zone = resolveZone(timezoneId)
         val zdt = Instant.ofEpochSecond(epochSec).atZone(zone)
-        return zdt.format(DateTimeFormatter.ofPattern("d MMM", locale))
+        return zdt.format(cachedFormatter("d MMM", locale))
     }
 
     fun formatDurationHoursMinutes(durationSec: Long): String {
@@ -104,21 +121,21 @@ object TimeFormatHelper {
         use24Hour: Boolean,
         locale: Locale = Locale.getDefault(),
     ): String {
-        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val zone = resolveZone(timezoneId)
         val startZdt = Instant.ofEpochSecond(startEpochSec).atZone(zone)
         val endZdt = Instant.ofEpochSecond(endEpochSec).atZone(zone)
         if (use24Hour) {
-            val fmt = DateTimeFormatter.ofPattern("HH:mm", locale)
+            val fmt = cachedFormatter("HH:mm", locale)
             return "${startZdt.format(fmt)}–${endZdt.format(fmt)}"
         }
-        val amPmFmt = DateTimeFormatter.ofPattern("a", locale)
+        val amPmFmt = cachedFormatter("a", locale)
         val startAmPm = startZdt.format(amPmFmt)
         val endAmPm = endZdt.format(amPmFmt)
         return if (startAmPm == endAmPm) {
-            val shortFmt = DateTimeFormatter.ofPattern("h:mm", locale)
+            val shortFmt = cachedFormatter("h:mm", locale)
             "${startZdt.format(shortFmt)}–${endZdt.format(shortFmt)} $endAmPm"
         } else {
-            val fullFmt = DateTimeFormatter.ofPattern("h:mm a", locale)
+            val fullFmt = cachedFormatter("h:mm a", locale)
             "${startZdt.format(fullFmt)}–${endZdt.format(fullFmt)}"
         }
     }
@@ -131,7 +148,7 @@ object TimeFormatHelper {
         referenceEpochSec: Long,
         timezoneId: String,
     ): String {
-        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val zone = resolveZone(timezoneId)
         val refDate = Instant.ofEpochSecond(referenceEpochSec).atZone(zone).toLocalDate()
         val targetDate = Instant.ofEpochSecond(targetEpochSec).atZone(zone).toLocalDate()
         val days = java.time.temporal.ChronoUnit.DAYS.between(refDate, targetDate).coerceAtLeast(0L)
@@ -165,14 +182,14 @@ object TimeFormatHelper {
         val fetchedZdt = Instant.ofEpochSecond(fetchedAtEpochSec).atZone(zoneId)
         val nowZdt = Instant.ofEpochSecond(nowEpochSec).atZone(zoneId)
         val timePattern = if (use24Hour) "HH:mm" else "h:mm a"
-        val timeStr = fetchedZdt.format(DateTimeFormatter.ofPattern(timePattern, locale))
+        val timeStr = fetchedZdt.format(cachedFormatter(timePattern, locale))
         val ageSec = (nowEpochSec - fetchedAtEpochSec).coerceAtLeast(0L)
         return when {
             ageSec < 60L -> "Updated just now • $timeStr"
             ageSec < 3600L -> "Updated ${ageSec / 60L}m ago • $timeStr"
             fetchedZdt.toLocalDate() == nowZdt.toLocalDate() -> "Updated $timeStr"
             else -> {
-                val dateStr = fetchedZdt.format(DateTimeFormatter.ofPattern("d MMM", locale))
+                val dateStr = fetchedZdt.format(cachedFormatter("d MMM", locale))
                 "Updated $dateStr, $timeStr"
             }
         }

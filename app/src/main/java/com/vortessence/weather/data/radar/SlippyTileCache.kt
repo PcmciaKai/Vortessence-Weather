@@ -3,6 +3,8 @@ package com.vortessence.weather.data.radar
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
 import com.vortessence.weather.core.network.HttpStatusException
 import com.vortessence.weather.core.network.NetworkClient
@@ -30,12 +32,22 @@ enum class TileLayer {
     RADAR,
 }
 
+class CachedTile(
+    val bitmap: Bitmap,
+    val imageBitmap: ImageBitmap,
+    val isEmpty: Boolean,
+)
+
 /**
  * Memory-bounded LRU cache for slippy map, reference label, and rain radar tiles.
  *
  * Key properties:
- * - Separate basemap+labels (16 MB) and radar (14 MB) caches so radar playback frames never evict
- *   underlying map or label tiles and cause missing squares / flicker.
+ * - Cache budgets scale dynamically with heap size (4–16 MB basemap+labels, 4–14 MB radar) so
+ *   low-RAM smartphones avoid GC thrashing while larger devices retain smooth playback history.
+ * - Separate basemap+labels and radar caches ensure radar playback frames never evict underlying
+ *   map or label tiles and cause missing squares / flicker.
+ * - Caches Compose [ImageBitmap] alongside [Bitmap] so Canvas renderers never re-wrap bitmaps on
+ *   every frame.
  * - Uses RGB_565 for opaque basemap tiles (50% less RAM) and ARGB_8888 for labels/radar overlays.
  * - Enhances RainViewer radar pixels once on the background IO thread (remapping murky beige-grey
  *   drizzle into crisp cyan) and collapses fully transparent radar or empty ocean label tiles into
@@ -48,18 +60,22 @@ class SlippyTileCache(
 ) {
     private val fetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val emptyTile: Bitmap by lazy {
+    private val emptyBitmap: Bitmap by lazy {
         createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 
-    private val basemapCache = object : LruCache<String, Bitmap>(BASEMAP_CACHE_KB) {
-        override fun sizeOf(key: String, value: Bitmap): Int =
-            if (isEmptyTile(value)) 1 else (value.allocationByteCount / 1024).coerceAtLeast(1)
+    private val emptyCachedTile: CachedTile by lazy {
+        CachedTile(bitmap = emptyBitmap, imageBitmap = emptyBitmap.asImageBitmap(), isEmpty = true)
     }
 
-    private val radarCache = object : LruCache<String, Bitmap>(RADAR_CACHE_KB) {
-        override fun sizeOf(key: String, value: Bitmap): Int =
-            if (isEmptyTile(value)) 1 else (value.allocationByteCount / 1024).coerceAtLeast(1)
+    private val basemapCache = object : LruCache<String, CachedTile>(computeBasemapCacheKb()) {
+        override fun sizeOf(key: String, value: CachedTile): Int =
+            if (value.isEmpty) 1 else (value.bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    private val radarCache = object : LruCache<String, CachedTile>(computeRadarCacheKb()) {
+        override fun sizeOf(key: String, value: CachedTile): Int =
+            if (value.isEmpty) 1 else (value.bitmap.allocationByteCount / 1024).coerceAtLeast(1)
     }
 
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
@@ -67,10 +83,12 @@ class SlippyTileCache(
     private val _cacheRevision = MutableStateFlow(0L)
     val cacheRevision: StateFlow<Long> = _cacheRevision.asStateFlow()
 
-    fun getCached(url: String, layer: TileLayer): Bitmap? = when (layer) {
+    fun getCachedTile(url: String, layer: TileLayer): CachedTile? = when (layer) {
         TileLayer.BASEMAP, TileLayer.LABELS -> basemapCache[url]
         TileLayer.RADAR -> radarCache[url]
     }
+
+    fun getCached(url: String, layer: TileLayer): Bitmap? = getCachedTile(url, layer)?.bitmap
 
     fun isEmptyTile(bitmap: Bitmap): Boolean = (bitmap.width <= 1) && (bitmap.height <= 1)
 
@@ -96,14 +114,23 @@ class SlippyTileCache(
                     TileLayer.RADAR -> decodeAndEnhanceRadarTile(bytes)
                 }
                 if (decoded != null) {
-                    putInLayerCache(url, layer, decoded)
+                    val entry = if (isEmptyTile(decoded)) {
+                        emptyCachedTile
+                    } else {
+                        CachedTile(
+                            bitmap = decoded,
+                            imageBitmap = decoded.asImageBitmap(),
+                            isEmpty = false,
+                        )
+                    }
+                    putInLayerCache(url, layer, entry)
                     _cacheRevision.update { it + 1L }
                 }
                 deferred.complete(decoded)
             } catch (e: HttpStatusException) {
                 if ((e.code == 404) && (layer != TileLayer.BASEMAP)) {
-                    putInLayerCache(url, layer, emptyTile)
-                    deferred.complete(emptyTile)
+                    putInLayerCache(url, layer, emptyCachedTile)
+                    deferred.complete(emptyBitmap)
                 } else {
                     deferred.complete(null)
                 }
@@ -117,10 +144,10 @@ class SlippyTileCache(
         return deferred.await()
     }
 
-    private fun putInLayerCache(url: String, layer: TileLayer, bitmap: Bitmap) {
+    private fun putInLayerCache(url: String, layer: TileLayer, entry: CachedTile) {
         when (layer) {
-            TileLayer.BASEMAP, TileLayer.LABELS -> basemapCache.put(url, bitmap)
-            TileLayer.RADAR -> radarCache.put(url, bitmap)
+            TileLayer.BASEMAP, TileLayer.LABELS -> basemapCache.put(url, entry)
+            TileLayer.RADAR -> radarCache.put(url, entry)
         }
     }
 
@@ -155,7 +182,7 @@ class SlippyTileCache(
         val h = decoded.height
         if (w <= 0 || h <= 0) {
             decoded.recycle()
-            return emptyTile
+            return emptyBitmap
         }
         // Collapse fully transparent ocean/rural reference label tiles into the 1x1 sentinel
         // so they take ~4 bytes instead of 256 KB and skip GPU draws on every frame.
@@ -170,7 +197,7 @@ class SlippyTileCache(
         }
         if (!hasVisiblePixel) {
             decoded.recycle()
-            return emptyTile
+            return emptyBitmap
         }
         return decoded
     }
@@ -185,7 +212,7 @@ class SlippyTileCache(
         val h = decoded.height
         if (w <= 0 || h <= 0) {
             decoded.recycle()
-            return emptyTile
+            return emptyBitmap
         }
 
         val pixels = IntArray(w * h)
@@ -193,7 +220,7 @@ class SlippyTileCache(
         val hasPrecipitation = RadarColorEnhancer.enhancePixelsInPlace(pixels)
         if (!hasPrecipitation) {
             decoded.recycle()
-            return emptyTile
+            return emptyBitmap
         }
         decoded.setPixels(pixels, 0, w, 0, 0, w, h)
         return decoded
@@ -206,8 +233,20 @@ class SlippyTileCache(
     }
 
     companion object {
-        private const val BASEMAP_CACHE_KB = 16 * 1024 // basemap + transparent reference labels
-        private const val RADAR_CACHE_KB = 14 * 1024   // ~55 non-empty radar tiles + empty sentinels
+        private const val MIN_BASEMAP_CACHE_KB = 4 * 1024
+        private const val MAX_BASEMAP_CACHE_KB = 16 * 1024 // basemap + transparent reference labels
+        private const val MIN_RADAR_CACHE_KB = 4 * 1024
+        private const val MAX_RADAR_CACHE_KB = 14 * 1024   // ~55 non-empty radar tiles + empty sentinels
         private val RETRY_DELAY = 350.milliseconds
+
+        private fun computeBasemapCacheKb(): Int {
+            val maxHeapKb = (Runtime.getRuntime().maxMemory() / 1024L).coerceAtLeast(32_768L)
+            return ((maxHeapKb * 6L) / 100L).toInt().coerceIn(MIN_BASEMAP_CACHE_KB, MAX_BASEMAP_CACHE_KB)
+        }
+
+        private fun computeRadarCacheKb(): Int {
+            val maxHeapKb = (Runtime.getRuntime().maxMemory() / 1024L).coerceAtLeast(32_768L)
+            return ((maxHeapKb * 5L) / 100L).toInt().coerceIn(MIN_RADAR_CACHE_KB, MAX_RADAR_CACHE_KB)
+        }
     }
 }

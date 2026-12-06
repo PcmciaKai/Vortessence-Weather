@@ -6,13 +6,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -45,16 +44,17 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vortessence.weather.core.model.EnsembleValue
@@ -68,6 +68,17 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private val LegendDashEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
+private val SecondaryDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
+private val CursorDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+private val PrimaryCurveStroke = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val SecondaryCurveStroke = Stroke(
+    width = 3f,
+    cap = StrokeCap.Round,
+    join = StrokeJoin.Round,
+    pathEffect = SecondaryDashEffect,
+)
 
 enum class HourlyMetricTab(val label: String) {
     TEMPERATURE("Temp"),
@@ -86,6 +97,8 @@ fun HourlyEnsembleGraphCard(
     contentColor: Color,
     secondaryContentColor: Color,
     modifier: Modifier = Modifier,
+    use24HourOverride: Boolean? = null,
+    localeOverride: Locale? = null,
 ) {
     var selectedTab by remember { mutableStateOf(HourlyMetricTab.TEMPERATURE) }
     var horizonHours by remember { mutableIntStateOf(24) }
@@ -102,9 +115,11 @@ fun HourlyEnsembleGraphCard(
     val clampedIndex = selectedIndex.coerceIn(0, visiblePoints.lastIndex)
     val selectedPoint = visiblePoints[clampedIndex]
 
-    val context = LocalContext.current
-    val locale = LocalLocale.current.platformLocale
-    val use24Hour = remember(units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    val locale = localeOverride ?: LocalLocale.current.platformLocale
+    val use24Hour = use24HourOverride ?: run {
+        val context = LocalContext.current
+        remember(context, units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
+    }
     val haptics = LocalHapticFeedback.current
 
     val anchorIndices = remember(visiblePoints.size) {
@@ -347,7 +362,7 @@ internal fun LegendLineItem(
                 end = Offset(size.width, y),
                 strokeWidth = 3f,
                 cap = StrokeCap.Round,
-                pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) else null,
+                pathEffect = if (dashed) LegendDashEffect else null,
             )
         }
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = labelColor)
@@ -386,49 +401,68 @@ private fun HourlyAxisAndIconStrip(
     val count = points.size
     val density = LocalDensity.current
     val slotWidth = 44.dp
-    val slotWidthPx = with(density) { slotWidth.toPx() }
     val padPx = with(density) { HOURLY_CHART_PAD_DP.toPx() }
 
-    BoxWithConstraints(
+    Layout(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp),
-    ) {
-        val totalW = with(density) { maxWidth.toPx() }
-        val chartW = (totalW - (padPx * 2f)).coerceAtLeast(1f)
-        anchorIndices.forEach { idx ->
-            val pt = points[idx]
-            val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
-            val cx = padPx + (frac * chartW)
-            val leftPx = (cx - slotWidthPx * 0.5f).coerceIn(0f, (totalW - slotWidthPx).coerceAtLeast(0f))
-            val isSelected = idx == selectedIndex
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = if (isSelected) contentColor.copy(alpha = 0.14f) else Color.Transparent,
-                modifier = Modifier
-                    .offset { IntOffset(leftPx.roundToInt(), 0) }
-                    .width(slotWidth)
-                    .clickable { onSelectIndex(idx) },
-            ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+        content = {
+            anchorIndices.forEach { idx ->
+                val pt = points[idx]
+                val isSelected = idx == selectedIndex
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = if (isSelected) contentColor.copy(alpha = 0.14f) else Color.Transparent,
+                    modifier = Modifier
+                        .width(slotWidth)
+                        .clickable { onSelectIndex(idx) },
                 ) {
-                    Text(
-                        text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) contentColor else secondaryContentColor,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    WeatherConditionGlyph(
-                        condition = pt.condition,
-                        isDay = pt.isDay,
-                        size = 20.dp,
-                    )
+                    Column(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) contentColor else secondaryContentColor,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        WeatherConditionGlyph(
+                            condition = pt.condition,
+                            isDay = pt.isDay,
+                            size = 20.dp,
+                        )
+                    }
                 }
+            }
+        },
+    ) { measurables, constraints ->
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val width = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            placeables.sumOf { it.width }.coerceAtLeast(constraints.minWidth)
+        }
+        val totalW = width.toFloat()
+        val chartW = (totalW - (padPx * 2f)).coerceAtLeast(1f)
+        val height = if (constraints.hasBoundedHeight) {
+            constraints.maxHeight
+        } else {
+            placeables.maxOfOrNull { it.height } ?: 0
+        }
+        layout(width, height) {
+            for (i in placeables.indices) {
+                val idx = anchorIndices[i]
+                val frac = if (count <= 1) 0.5f else idx.toFloat() / (count - 1).toFloat()
+                val cx = padPx + (frac * chartW)
+                val pw = placeables[i].width.toFloat()
+                val leftPx = (cx - pw * 0.5f).coerceIn(0f, (totalW - pw).coerceAtLeast(0f))
+                placeables[i].placeRelative(leftPx.roundToInt(), 0)
             }
         }
     }
@@ -532,6 +566,25 @@ private fun HourlyScrubbedReadout(
     }
 }
 
+private class CachedHourlyAnchor(
+    val idx: Int,
+    val cx: Float,
+    val cy: Float,
+    val secY: Float?,
+    val normalLabel: TextLayoutResult,
+    val selectedLabel: TextLayoutResult,
+    val normalTextPos: Offset,
+    val selectedTextPos: Offset,
+    val secNormalLabel: TextLayoutResult?,
+    val secSelectedLabel: TextLayoutResult?,
+    val secNormalTextPos: Offset?,
+    val secSelectedTextPos: Offset?,
+    val windDeg: Double?,
+    val windArrowNormalCenter: Offset?,
+    val windArrowSelectedCenter: Offset?,
+    val windArrowRadius: Float,
+)
+
 @Composable
 private fun HourlyChartCanvas(
     points: List<HourlyPoint>,
@@ -551,312 +604,420 @@ private fun HourlyChartCanvas(
     val density = LocalDensity.current
     val padHPx = with(density) { HOURLY_CHART_PAD_DP.toPx() }
     val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    // Read selectedIndex ONLY in onDrawBehind so scrubbing never rebuilds chart paths or re-measures text
+    val latestSelectedIndex = rememberUpdatedState(selectedIndex)
 
-    Canvas(
-        modifier = modifier.pointerInput(count, padHPx) {
-            // Unified tap + horizontal scrub gesture: immediately selects on tap/press (including index 0)
-            // and tracks horizontal dragging without fighting vertical LazyColumn scroll or HorizontalPager.
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val startX = down.position.x
-                val startY = down.position.y
-                var lockedHorizontal = false
-
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull() ?: break
-                    if (!change.pressed) {
-                        latestOnSelect(xToIndex(change.position.x, size.width.toFloat(), padHPx, count))
-                        break
-                    }
-                    val dx = change.position.x - startX
-                    val dy = change.position.y - startY
-                    if (!lockedHorizontal) {
-                        val slop = viewConfiguration.touchSlop * 0.6f
-                        if ((abs(dx) > slop) || (abs(dy) > slop)) {
-                            if (abs(dx) >= abs(dy)) {
-                                lockedHorizontal = true
-                            } else {
-                                break
-                            }
-                        }
-                    }
-                    if (lockedHorizontal) {
-                        change.consume()
-                        latestOnSelect(xToIndex(change.position.x, size.width.toFloat(), padHPx, count))
-                    }
-                }
-            }
-        },
-    ) {
-        if (count == 0) return@Canvas
-        val hasSecondaryCurve = (tab == HourlyMetricTab.TEMPERATURE) || (tab == HourlyMetricTab.WIND)
-        val axisTopY = 26.dp.toPx()
-        val axisBottomY = size.height - 4.dp.toPx()
-        val curveTop = axisTopY
-        val curveBottom = (if (hasSecondaryCurve) axisBottomY - 16.dp.toPx() else axisBottomY)
-            .coerceAtLeast(curveTop + 1f)
-        val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
-        val axisH = (axisBottomY - axisTopY).coerceAtLeast(1f)
-        val curveH = (curveBottom - curveTop).coerceAtLeast(1f)
-
-        // Subtle horizontal reference grid lines — bottom x-axis stays tightly 4dp above the time labels
-        for (step in 0..3) {
-            val y = axisTopY + axisH * (step / 3f)
-            drawLine(
-                color = gridColor,
-                start = Offset(padHPx, y),
-                end = Offset(padHPx + chartW, y),
-                strokeWidth = 1.2f,
-            )
-        }
-
-        fun xFor(index: Int): Float = if (count <= 1) {
-            padHPx + chartW * 0.5f
-        } else {
-            padHPx + (index.toFloat() / (count - 1).toFloat()) * chartW
-        }
-
-        val ensembles: List<EnsembleValue?> = points.map { ensembleForTab(it, tab) }
-        val secondaryValues: List<Double?> = when (tab) {
+    val seriesData = remember(points, tab) {
+        val ensembles = points.map { ensembleForTab(it, tab) }
+        val secondaryValues = when (tab) {
             HourlyMetricTab.TEMPERATURE -> points.map { it.apparentTemperatureC?.weightedMean }
             HourlyMetricTab.WIND -> points.map { it.windGustKmh?.weightedMean }
             else -> List(count) { null }
         }
-
-        val allValues = buildList {
-            for (ev in ensembles) {
-                if (ev != null) {
-                    add(ev.min)
-                    add(ev.max)
-                    add(ev.weightedMean)
-                }
+        var lo = Double.POSITIVE_INFINITY
+        var hi = Double.NEGATIVE_INFINITY
+        for (i in ensembles.indices) {
+            val ev = ensembles[i]
+            if (ev != null) {
+                if (ev.min < lo) lo = ev.min
+                if (ev.max > hi) hi = ev.max
+                if (ev.weightedMean < lo) lo = ev.weightedMean
+                if (ev.weightedMean > hi) hi = ev.weightedMean
             }
-            for (sv in secondaryValues) {
-                if (sv != null && sv.isFinite()) add(sv)
+            val sv = secondaryValues[i]
+            if ((sv != null) && sv.isFinite()) {
+                if (sv < lo) lo = sv
+                if (sv > hi) hi = sv
             }
         }
-
-        val (minYVal, maxYVal) = when (tab) {
+        val bounds = when (tab) {
             HourlyMetricTab.PRECIPITATION -> 0.0 to 100.0
             else -> {
-                val lo = allValues.minOrNull() ?: 0.0
-                val hi = allValues.maxOrNull() ?: 1.0
-                val span = (hi - lo).coerceAtLeast(2.0)
+                val safeLo = if (lo.isFinite()) lo else 0.0
+                val safeHi = if (hi.isFinite()) hi else 1.0
+                val span = (safeHi - safeLo).coerceAtLeast(2.0)
                 val pad = span * 0.16
-                (lo - pad) to (hi + pad)
+                (safeLo - pad) to (safeHi + pad)
             }
         }
-
-        fun yFor(value: Double): Float {
-            val norm = ((value - minYVal) / (maxYVal - minYVal).coerceAtLeast(1e-6)).coerceIn(0.0, 1.0)
-            return curveTop + curveH * (1f - norm.toFloat())
-        }
-
-        // Precipitation bars (mm) rendered behind probability curve
-        if (tab == HourlyMetricTab.PRECIPITATION) {
-            val maxMm = points.asSequence()
+        val maxMm = if (tab == HourlyMetricTab.PRECIPITATION) {
+            points.asSequence()
                 .mapNotNull { it.precipitationMm?.weightedMean }
                 .maxOrNull()?.coerceAtLeast(2.0) ?: 2.0
-            val barWidth = (chartW / count.coerceAtLeast(1) * 0.55f).coerceIn(4f, 22f)
-            points.forEachIndexed { idx, pt ->
-                val mm = pt.precipitationMm?.weightedMean?.coerceAtLeast(0.0) ?: 0.0
-                if (mm > 0.01) {
-                    val barH = ((mm / maxMm).coerceIn(0.0, 1.0) * axisH * 0.85).toFloat().coerceAtLeast(4f)
-                    val cx = xFor(idx)
-                    drawRoundRect(
-                        color = primaryColor.copy(alpha = if (idx == selectedIndex) 0.72f else 0.36f),
-                        topLeft = Offset(cx - barWidth / 2f, axisBottomY - barH),
-                        size = Size(barWidth, barH),
-                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-                    )
-                }
-            }
+        } else {
+            2.0
         }
-
-        // Min–max multi-provider variation envelope band
-        val validIndices = ensembles.indices.filter { ensembles[it] != null }
-        if (validIndices.size >= 2 && validIndices.any { ensembles[it]!!.hasSpread }) {
-            val bandPath = Path().apply {
-                val first = validIndices.first()
-                moveTo(xFor(first), yFor(ensembles[first]!!.max))
-                for (i in 1 until validIndices.size) {
-                    val idx = validIndices[i]
-                    lineTo(xFor(idx), yFor(ensembles[idx]!!.max))
-                }
-                for (i in validIndices.lastIndex downTo 0) {
-                    val idx = validIndices[i]
-                    lineTo(xFor(idx), yFor(ensembles[idx]!!.min))
-                }
-                close()
-            }
-            drawPath(path = bandPath, color = primaryColor.copy(alpha = 0.22f))
-        }
-
-        // Dashed secondary line (Feels-like temperature or Wind gusts)
-        val dashedIndices = secondaryValues.indices.filter { secondaryValues[it] != null }
-        if (dashedIndices.size >= 2) {
-            val secPath = Path().apply {
-                val first = dashedIndices.first()
-                moveTo(xFor(first), yFor(secondaryValues[first]!!))
-                for (i in 1 until dashedIndices.size) {
-                    val idx = dashedIndices[i]
-                    lineTo(xFor(idx), yFor(secondaryValues[idx]!!))
-                }
-            }
-            drawPath(
-                path = secPath,
-                color = secondaryColor,
-                style = Stroke(
-                    width = 3f,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)),
-                ),
-            )
-        }
-
-        // Primary weighted-mean smooth curve
-        if (validIndices.size >= 2) {
-            val linePath = Path().apply {
-                val first = validIndices.first()
-                moveTo(xFor(first), yFor(ensembles[first]!!.weightedMean))
-                for (i in 1 until validIndices.size) {
-                    val prevIdx = validIndices[i - 1]
-                    val currIdx = validIndices[i]
-                    val x0 = xFor(prevIdx)
-                    val y0 = yFor(ensembles[prevIdx]!!.weightedMean)
-                    val x1 = xFor(currIdx)
-                    val y1 = yFor(ensembles[currIdx]!!.weightedMean)
-                    val cx = (x0 + x1) * 0.5f
-                    cubicTo(cx, y0, cx, y1, x1, y1)
-                }
-            }
-            drawPath(
-                path = linePath,
-                color = primaryColor,
-                style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-        }
-
-        // Anchor data point dots + compact value labels for both primary & secondary (feels-like / gusts) curves
-        val labelStyle = TextStyle(
-            color = indicatorColor.copy(alpha = 0.90f),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        val selectedLabelStyle = TextStyle(
-            color = indicatorColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        val secondaryLabelStyle = TextStyle(
-            color = secondaryColor.copy(alpha = 0.92f),
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        val selectedSecondaryLabelStyle = TextStyle(
-            color = indicatorColor.copy(alpha = 0.85f),
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-
-        anchorIndices.forEach { idx ->
-            val ev = ensembles.getOrNull(idx) ?: return@forEach
-            val cx = xFor(idx)
-            val cy = yFor(ev.weightedMean)
-            val isSelected = idx == selectedIndex
-            val secVal = secondaryValues.getOrNull(idx)?.takeIf { it.isFinite() }
-            val secY = secVal?.let { yFor(it) }
-
-            if (!isSelected) {
-                drawCircle(color = primaryColor, radius = 4.2f, center = Offset(cx, cy))
-                drawCircle(color = indicatorColor.copy(alpha = 0.85f), radius = 2.0f, center = Offset(cx, cy))
-            }
-            if (secY != null) {
-                drawCircle(color = secondaryColor, radius = 3.0f, center = Offset(cx, secY))
-            }
-
-            val valueLabel = formatCompactGraphValue(ev.weightedMean, tab, units)
-            val measured = textMeasurer.measure(
-                text = valueLabel,
-                style = if (isSelected) selectedLabelStyle else labelStyle,
-            )
-            val secMeasured = secVal?.let {
-                textMeasurer.measure(
-                    text = formatCompactGraphValue(it, tab, units),
-                    style = if (isSelected) selectedSecondaryLabelStyle else secondaryLabelStyle,
-                )
-            }
-
-            // Smart vertical placement so primary & secondary (feels-like / gusts) labels never collide:
-            // whoever is higher on screen sits above its point, whoever is lower sits below its point.
-            val secondaryAbovePrimary = (secY != null) && (secY < cy)
-            val bottomLimit = (axisBottomY - 1.dp.toPx()).coerceAtLeast(curveTop)
-            val primYPos: Float
-            val secYPos: Float?
-
-            if ((secY != null) && (secMeasured != null)) {
-                if (secondaryAbovePrimary) {
-                    val sY = (secY - secMeasured.size.height - 6.dp.toPx()).coerceAtLeast(1f)
-                    val desiredPrimY = (cy + 6.dp.toPx()).coerceAtLeast(sY + secMeasured.size.height + 2.dp.toPx())
-                    primYPos = desiredPrimY.coerceAtMost((bottomLimit - measured.size.height).coerceAtLeast(1f))
-                    secYPos = sY
-                } else {
-                    val pY = (cy - measured.size.height - 7.dp.toPx()).coerceAtLeast(1f)
-                    val desiredSecY = (secY + 5.dp.toPx()).coerceAtLeast(pY + measured.size.height + 2.dp.toPx())
-                    primYPos = pY
-                    secYPos = desiredSecY.coerceAtMost((bottomLimit - secMeasured.size.height).coerceAtLeast(1f))
-                }
-            } else {
-                primYPos = (cy - measured.size.height - 8.dp.toPx()).coerceAtLeast(2f)
-                secYPos = null
-            }
-
-            // On Wind tab, draw a crisp wind direction arrowhead next to the speed label!
-            if (tab == HourlyMetricTab.WIND) {
-                val deg = points[idx].windDirectionDeg
-                val arrowSpace = if (deg != null) 14.dp.toPx() else 0f
-                val totalLabelW = measured.size.width + arrowSpace
-                val textX = (cx - totalLabelW * 0.5f).coerceIn(2f, (size.width - totalLabelW - 2f).coerceAtLeast(2f))
-                drawText(measured, topLeft = Offset(textX, primYPos))
-                if (deg != null) {
-                    drawWindDirectionArrow(
-                        center = Offset(textX + measured.size.width + 8.dp.toPx(), primYPos + measured.size.height * 0.5f),
-                        directionFromDeg = deg,
-                        radius = 5.5.dp.toPx(),
-                        color = if (isSelected) indicatorColor else primaryColor,
-                    )
-                }
-            } else {
-                val textX = (cx - measured.size.width * 0.5f)
-                    .coerceIn(2f, (size.width - measured.size.width - 2f).coerceAtLeast(2f))
-                drawText(measured, topLeft = Offset(textX, primYPos))
-            }
-
-            if ((secMeasured != null) && (secYPos != null)) {
-                val secTextX = (cx - secMeasured.size.width * 0.5f)
-                    .coerceIn(2f, (size.width - secMeasured.size.width - 2f).coerceAtLeast(2f))
-                drawText(secMeasured, topLeft = Offset(secTextX, secYPos))
-            }
-        }
-
-        // Vertical scrub cursor + glowing selection dot
-        val selX = xFor(selectedIndex)
-        drawLine(
-            color = indicatorColor.copy(alpha = 0.5f),
-            start = Offset(selX, axisTopY),
-            end = Offset(selX, axisBottomY),
-            strokeWidth = 2f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-        )
-        ensembles.getOrNull(selectedIndex)?.let { ev ->
-            val selY = yFor(ev.weightedMean)
-            drawCircle(color = primaryColor.copy(alpha = 0.30f), radius = 14f, center = Offset(selX, selY))
-            drawCircle(color = indicatorColor, radius = 6.5f, center = Offset(selX, selY))
-            drawCircle(color = primaryColor, radius = 4f, center = Offset(selX, selY))
-        }
+        Triple(ensembles, secondaryValues, Triple(bounds.first, bounds.second, maxMm))
     }
+
+    Spacer(
+        modifier = modifier
+            .pointerInput(count, padHPx) {
+                // Unified tap + horizontal scrub gesture: immediately selects on tap/press (including index 0)
+                // and tracks horizontal dragging without fighting vertical LazyColumn scroll or HorizontalPager.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    var lockedHorizontal = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) {
+                            latestOnSelect(xToIndex(change.position.x, size.width.toFloat(), padHPx, count))
+                            break
+                        }
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (!lockedHorizontal) {
+                            val slop = viewConfiguration.touchSlop * 0.6f
+                            if ((abs(dx) > slop) || (abs(dy) > slop)) {
+                                if (abs(dx) >= abs(dy)) {
+                                    lockedHorizontal = true
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                        if (lockedHorizontal) {
+                            change.consume()
+                            latestOnSelect(xToIndex(change.position.x, size.width.toFloat(), padHPx, count))
+                        }
+                    }
+                }
+            }
+            .drawWithCache {
+                if (count == 0) {
+                    return@drawWithCache onDrawBehind {}
+                }
+                val ensembles = seriesData.first
+                val secondaryValues = seriesData.second
+                val minYVal = seriesData.third.first
+                val maxYVal = seriesData.third.second
+                val maxMm = seriesData.third.third
+
+                val hasSecondaryCurve = (tab == HourlyMetricTab.TEMPERATURE) || (tab == HourlyMetricTab.WIND)
+                val axisTopY = 26.dp.toPx()
+                val axisBottomY = size.height - 4.dp.toPx()
+                val curveTop = axisTopY
+                val curveBottom = (if (hasSecondaryCurve) axisBottomY - 16.dp.toPx() else axisBottomY)
+                    .coerceAtLeast(curveTop + 1f)
+                val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
+                val axisH = (axisBottomY - axisTopY).coerceAtLeast(1f)
+                val curveH = (curveBottom - curveTop).coerceAtLeast(1f)
+                val ySpan = (maxYVal - minYVal).coerceAtLeast(1e-6)
+
+                val xCoords = FloatArray(count) { idx ->
+                    if (count <= 1) padHPx + chartW * 0.5f
+                    else padHPx + (idx.toFloat() / (count - 1).toFloat()) * chartW
+                }
+                fun yFor(value: Double): Float {
+                    val norm = ((value - minYVal) / ySpan).coerceIn(0.0, 1.0)
+                    return curveTop + curveH * (1f - norm.toFloat())
+                }
+
+                val primaryYs = FloatArray(count) { idx ->
+                    ensembles[idx]?.let { yFor(it.weightedMean) } ?: Float.NaN
+                }
+
+                // Min–max multi-provider variation envelope band
+                val validIndices = ensembles.indices.filter { ensembles[it] != null }
+                val bandPath = if (validIndices.size >= 2 && validIndices.any { ensembles[it]!!.hasSpread }) {
+                    Path().apply {
+                        val first = validIndices.first()
+                        moveTo(xCoords[first], yFor(ensembles[first]!!.max))
+                        for (i in 1 until validIndices.size) {
+                            val idx = validIndices[i]
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.max))
+                        }
+                        for (i in validIndices.lastIndex downTo 0) {
+                            val idx = validIndices[i]
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.min))
+                        }
+                        close()
+                    }
+                } else {
+                    null
+                }
+
+                // Dashed secondary line (Feels-like temperature or Wind gusts)
+                val dashedIndices = secondaryValues.indices.filter { secondaryValues[it] != null }
+                val secPath = if (dashedIndices.size >= 2) {
+                    Path().apply {
+                        val first = dashedIndices.first()
+                        moveTo(xCoords[first], yFor(secondaryValues[first]!!))
+                        for (i in 1 until dashedIndices.size) {
+                            val idx = dashedIndices[i]
+                            lineTo(xCoords[idx], yFor(secondaryValues[idx]!!))
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                // Primary weighted-mean smooth curve
+                val linePath = if (validIndices.size >= 2) {
+                    Path().apply {
+                        val first = validIndices.first()
+                        moveTo(xCoords[first], primaryYs[first])
+                        for (i in 1 until validIndices.size) {
+                            val prevIdx = validIndices[i - 1]
+                            val currIdx = validIndices[i]
+                            val x0 = xCoords[prevIdx]
+                            val y0 = primaryYs[prevIdx]
+                            val x1 = xCoords[currIdx]
+                            val y1 = primaryYs[currIdx]
+                            val cx = (x0 + x1) * 0.5f
+                            cubicTo(cx, y0, cx, y1, x1, y1)
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                // Pre-measure anchor labels once for both normal and selected states
+                val labelStyle = TextStyle(
+                    color = indicatorColor.copy(alpha = 0.90f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                val selectedLabelStyle = TextStyle(
+                    color = indicatorColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                val secondaryLabelStyle = TextStyle(
+                    color = secondaryColor.copy(alpha = 0.92f),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                val selectedSecondaryLabelStyle = TextStyle(
+                    color = indicatorColor.copy(alpha = 0.85f),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val bottomLimit = (axisBottomY - 1.dp.toPx()).coerceAtLeast(curveTop)
+                val dp1 = 1f
+                val dp2 = 2.dp.toPx()
+                val dp5 = 5.dp.toPx()
+                val dp6 = 6.dp.toPx()
+                val dp7 = 7.dp.toPx()
+                val dp8 = 8.dp.toPx()
+                val dp14 = 14.dp.toPx()
+                val arrowRadius = 5.5.dp.toPx()
+
+                fun computePositions(
+                    cx: Float,
+                    cy: Float,
+                    secY: Float?,
+                    measured: TextLayoutResult,
+                    secMeasured: TextLayoutResult?,
+                    windDeg: Double?,
+                ): Triple<Offset, Offset?, Offset?> {
+                    val secondaryAbovePrimary = (secY != null) && (secY < cy)
+                    val primYPos: Float
+                    val secYPos: Float?
+                    if ((secY != null) && (secMeasured != null)) {
+                        if (secondaryAbovePrimary) {
+                            val sY = (secY - secMeasured.size.height - dp6).coerceAtLeast(dp1)
+                            val desiredPrimY = (cy + dp6).coerceAtLeast(sY + secMeasured.size.height + dp2)
+                            primYPos = desiredPrimY.coerceAtMost((bottomLimit - measured.size.height).coerceAtLeast(dp1))
+                            secYPos = sY
+                        } else {
+                            val pY = (cy - measured.size.height - dp7).coerceAtLeast(dp1)
+                            val desiredSecY = (secY + dp5).coerceAtLeast(pY + measured.size.height + dp2)
+                            primYPos = pY
+                            secYPos = desiredSecY.coerceAtMost((bottomLimit - secMeasured.size.height).coerceAtLeast(dp1))
+                        }
+                    } else {
+                        primYPos = (cy - measured.size.height - dp8).coerceAtLeast(2f)
+                        secYPos = null
+                    }
+
+                    val arrowCenter: Offset?
+                    val textX: Float
+                    if (tab == HourlyMetricTab.WIND) {
+                        val arrowSpace = if (windDeg != null) dp14 else 0f
+                        val totalLabelW = measured.size.width + arrowSpace
+                        textX = (cx - totalLabelW * 0.5f).coerceIn(2f, (size.width - totalLabelW - 2f).coerceAtLeast(2f))
+                        arrowCenter = if (windDeg != null) {
+                            Offset(textX + measured.size.width + dp8, primYPos + measured.size.height * 0.5f)
+                        } else {
+                            null
+                        }
+                    } else {
+                        textX = (cx - measured.size.width * 0.5f)
+                            .coerceIn(2f, (size.width - measured.size.width - 2f).coerceAtLeast(2f))
+                        arrowCenter = null
+                    }
+                    val secOffset = if ((secMeasured != null) && (secYPos != null)) {
+                        val secTextX = (cx - secMeasured.size.width * 0.5f)
+                            .coerceIn(2f, (size.width - secMeasured.size.width - 2f).coerceAtLeast(2f))
+                        Offset(secTextX, secYPos)
+                    } else {
+                        null
+                    }
+                    return Triple(Offset(textX, primYPos), secOffset, arrowCenter)
+                }
+
+                val cachedAnchors = anchorIndices.mapNotNull { idx ->
+                    val ev = ensembles.getOrNull(idx) ?: return@mapNotNull null
+                    val cx = xCoords[idx]
+                    val cy = primaryYs[idx]
+                    val secVal = secondaryValues.getOrNull(idx)?.takeIf { it.isFinite() }
+                    val secY = secVal?.let { yFor(it) }
+                    val valueLabel = formatCompactGraphValue(ev.weightedMean, tab, units)
+                    val normalMeasured = textMeasurer.measure(text = valueLabel, style = labelStyle)
+                    val selectedMeasured = textMeasurer.measure(text = valueLabel, style = selectedLabelStyle)
+                    val secNormalMeasured = secVal?.let {
+                        textMeasurer.measure(text = formatCompactGraphValue(it, tab, units), style = secondaryLabelStyle)
+                    }
+                    val secSelectedMeasured = secVal?.let {
+                        textMeasurer.measure(text = formatCompactGraphValue(it, tab, units), style = selectedSecondaryLabelStyle)
+                    }
+                    val deg = if (tab == HourlyMetricTab.WIND) points[idx].windDirectionDeg else null
+                    val (normPos, secNormPos, arrowNormCenter) = computePositions(
+                        cx, cy, secY, normalMeasured, secNormalMeasured, deg,
+                    )
+                    val (selPos, secSelPos, arrowSelCenter) = computePositions(
+                        cx, cy, secY, selectedMeasured, secSelectedMeasured, deg,
+                    )
+                    CachedHourlyAnchor(
+                        idx = idx,
+                        cx = cx,
+                        cy = cy,
+                        secY = secY,
+                        normalLabel = normalMeasured,
+                        selectedLabel = selectedMeasured,
+                        normalTextPos = normPos,
+                        selectedTextPos = selPos,
+                        secNormalLabel = secNormalMeasured,
+                        secSelectedLabel = secSelectedMeasured,
+                        secNormalTextPos = secNormPos,
+                        secSelectedTextPos = secSelPos,
+                        windDeg = deg,
+                        windArrowNormalCenter = arrowNormCenter,
+                        windArrowSelectedCenter = arrowSelCenter,
+                        windArrowRadius = arrowRadius,
+                    )
+                }
+
+                val barWidth = (chartW / count.coerceAtLeast(1) * 0.55f).coerceIn(4f, 22f)
+                val barCorner = CornerRadius(barWidth / 2f, barWidth / 2f)
+                val precipBarHeights = if (tab == HourlyMetricTab.PRECIPITATION) {
+                    FloatArray(count) { idx ->
+                        val mm = points[idx].precipitationMm?.weightedMean?.coerceAtLeast(0.0) ?: 0.0
+                        if (mm > 0.01) {
+                            ((mm / maxMm).coerceIn(0.0, 1.0) * axisH * 0.85).toFloat().coerceAtLeast(4f)
+                        } else {
+                            0f
+                        }
+                    }
+                } else {
+                    null
+                }
+                val bandColor = primaryColor.copy(alpha = 0.22f)
+                val dotHighlightColor = indicatorColor.copy(alpha = 0.85f)
+                val cursorLineColor = indicatorColor.copy(alpha = 0.5f)
+                val cursorGlowColor = primaryColor.copy(alpha = 0.30f)
+                val precipBarSelectedColor = primaryColor.copy(alpha = 0.72f)
+                val precipBarNormalColor = primaryColor.copy(alpha = 0.36f)
+
+                onDrawBehind {
+                    val activeSelIdx = latestSelectedIndex.value.coerceIn(0, count - 1)
+
+                    // Subtle horizontal reference grid lines — bottom x-axis stays tightly 4dp above the time labels
+                    for (step in 0..3) {
+                        val y = axisTopY + axisH * (step / 3f)
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(padHPx, y),
+                            end = Offset(padHPx + chartW, y),
+                            strokeWidth = 1.2f,
+                        )
+                    }
+
+                    // Precipitation bars (mm) rendered behind probability curve
+                    if (precipBarHeights != null) {
+                        for (idx in precipBarHeights.indices) {
+                            val barH = precipBarHeights[idx]
+                            if (barH > 0f) {
+                                val cx = xCoords[idx]
+                                drawRoundRect(
+                                    color = if (idx == activeSelIdx) precipBarSelectedColor else precipBarNormalColor,
+                                    topLeft = Offset(cx - barWidth / 2f, axisBottomY - barH),
+                                    size = Size(barWidth, barH),
+                                    cornerRadius = barCorner,
+                                )
+                            }
+                        }
+                    }
+
+                    if (bandPath != null) {
+                        drawPath(path = bandPath, color = bandColor)
+                    }
+                    if (secPath != null) {
+                        drawPath(path = secPath, color = secondaryColor, style = SecondaryCurveStroke)
+                    }
+                    if (linePath != null) {
+                        drawPath(path = linePath, color = primaryColor, style = PrimaryCurveStroke)
+                    }
+
+                    // Cached anchor dots, labels, and wind arrows
+                    for (i in cachedAnchors.indices) {
+                        val a = cachedAnchors[i]
+                        val isSelected = a.idx == activeSelIdx
+                        if (!isSelected) {
+                            drawCircle(color = primaryColor, radius = 4.2f, center = Offset(a.cx, a.cy))
+                            drawCircle(color = dotHighlightColor, radius = 2.0f, center = Offset(a.cx, a.cy))
+                        }
+                        if (a.secY != null) {
+                            drawCircle(color = secondaryColor, radius = 3.0f, center = Offset(a.cx, a.secY))
+                        }
+
+                        if (isSelected) {
+                            drawText(a.selectedLabel, topLeft = a.selectedTextPos)
+                            val deg = a.windDeg
+                            val arrowCenter = a.windArrowSelectedCenter
+                            if ((deg != null) && (arrowCenter != null)) {
+                                drawWindDirectionArrow(arrowCenter, deg, a.windArrowRadius, indicatorColor)
+                            }
+                            if ((a.secSelectedLabel != null) && (a.secSelectedTextPos != null)) {
+                                drawText(a.secSelectedLabel, topLeft = a.secSelectedTextPos)
+                            }
+                        } else {
+                            drawText(a.normalLabel, topLeft = a.normalTextPos)
+                            val deg = a.windDeg
+                            val arrowCenter = a.windArrowNormalCenter
+                            if ((deg != null) && (arrowCenter != null)) {
+                                drawWindDirectionArrow(arrowCenter, deg, a.windArrowRadius, primaryColor)
+                            }
+                            if ((a.secNormalLabel != null) && (a.secNormalTextPos != null)) {
+                                drawText(a.secNormalLabel, topLeft = a.secNormalTextPos)
+                            }
+                        }
+                    }
+
+                    // Vertical scrub cursor + glowing selection dot
+                    val selX = xCoords[activeSelIdx]
+                    drawLine(
+                        color = cursorLineColor,
+                        start = Offset(selX, axisTopY),
+                        end = Offset(selX, axisBottomY),
+                        strokeWidth = 2f,
+                        pathEffect = CursorDashEffect,
+                    )
+                    val selY = primaryYs[activeSelIdx]
+                    if (!selY.isNaN()) {
+                        val selCenter = Offset(selX, selY)
+                        drawCircle(color = cursorGlowColor, radius = 14f, center = selCenter)
+                        drawCircle(color = indicatorColor, radius = 6.5f, center = selCenter)
+                        drawCircle(color = primaryColor, radius = 4f, center = selCenter)
+                    }
+                }
+            },
+    )
 }
 
 /**

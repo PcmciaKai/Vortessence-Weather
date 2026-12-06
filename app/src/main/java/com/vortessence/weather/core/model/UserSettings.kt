@@ -71,11 +71,9 @@ data class UserSettings(
     val reducedMotion: Boolean = false,
     val backgroundRefreshEnabled: Boolean = true,
 ) {
-    val activeProviderWeights: Map<WeatherProviderId, Double>
-        get() {
-            val valid = providerWeights.filterValues { it.isFinite() && it > 0.0 }
-            return valid.ifEmpty { DEFAULT_PROVIDER_WEIGHTS }
-        }
+    @kotlinx.serialization.Transient
+    val activeProviderWeights: Map<WeatherProviderId, Double> =
+        providerWeights.filterValues { it.isFinite() && it > 0.0 }.ifEmpty { DEFAULT_PROVIDER_WEIGHTS }
 
     companion object {
         /**

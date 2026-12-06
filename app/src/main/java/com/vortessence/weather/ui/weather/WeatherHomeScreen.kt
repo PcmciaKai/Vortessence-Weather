@@ -52,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -73,7 +74,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.vortessence.weather.core.model.AirQualityData
 import com.vortessence.weather.core.model.CurrentWeather
 import com.vortessence.weather.core.model.DailyPoint
@@ -110,7 +113,12 @@ import com.vortessence.weather.ui.weather.components.skyPaletteFor
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 import kotlin.time.Duration.Companion.minutes
+
+private val TopReadabilityScrimBrush = Brush.verticalGradient(
+    listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent),
+)
 
 @Composable
 fun WeatherHomeScreen(
@@ -178,11 +186,7 @@ fun WeatherHomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(120.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent),
-                    ),
-                ),
+                .background(TopReadabilityScrimBrush),
         )
 
         Scaffold(
@@ -202,22 +206,24 @@ fun WeatherHomeScreen(
         ) { innerPadding ->
             when {
                 previewPlace != null -> {
-                    WeatherPlacePage(
-                        place = previewPlace,
-                        weatherState = state.weatherByPlaceId[previewPlace.id] ?: PlaceWeatherState.Loading,
-                        units = state.settings.units,
-                        radarClient = radarClient,
-                        tileCache = tileCache,
-                        isPreview = true,
-                        skyCardColor = skyPalette.cardScrim,
-                        skyContentColor = skyPalette.onSkyPrimary,
-                        skySecondaryColor = skyPalette.onSkySecondary,
-                        innerPadding = innerPadding,
-                        onRefresh = { onRefreshPlace(previewPlace) },
-                        onSavePreview = { onSavePlace(previewPlace) },
-                        onPinPreviewAsHome = { onSetFixedHome(previewPlace) },
-                        onOpenRadar = { onOpenRadar(previewPlace) },
-                    )
+                    key(previewPlace.id) {
+                        WeatherPlacePage(
+                            place = previewPlace,
+                            weatherState = state.weatherByPlaceId[previewPlace.id] ?: PlaceWeatherState.Loading,
+                            units = state.settings.units,
+                            radarClient = radarClient,
+                            tileCache = tileCache,
+                            isPreview = true,
+                            skyCardColor = skyPalette.cardScrim,
+                            skyContentColor = skyPalette.onSkyPrimary,
+                            skySecondaryColor = skyPalette.onSkySecondary,
+                            innerPadding = innerPadding,
+                            onRefresh = { onRefreshPlace(previewPlace) },
+                            onSavePreview = { onSavePlace(previewPlace) },
+                            onPinPreviewAsHome = { onSetFixedHome(previewPlace) },
+                            onOpenRadar = { onOpenRadar(previewPlace) },
+                        )
+                    }
                 }
 
                 homePlaces.isEmpty() -> {
@@ -238,6 +244,7 @@ fun WeatherHomeScreen(
                 else -> {
                     HorizontalPager(
                         state = pagerState,
+                        key = { index -> homePlaces.getOrNull(index)?.id ?: index },
                         modifier = Modifier.fillMaxSize(),
                     ) { pageIndex ->
                         val place = homePlaces.getOrNull(pageIndex) ?: return@HorizontalPager
@@ -440,9 +447,36 @@ private fun WeatherPlacePage(
 
             is PlaceWeatherState.Loaded -> {
                 val snapshot = weatherState.snapshot
+                val context = LocalContext.current
+                val locale = LocalLocale.current.platformLocale
+                val use24Hour = remember(context, units.timeFormat) {
+                    TimeFormatHelper.is24Hour(context, units.timeFormat)
+                }
+
+                // Single lifecycle-aware minute clock per page (suspends automatically in background)
+                val lifecycleOwner = LocalLifecycleOwner.current
+                var liveNowEpochSec by remember(snapshot.fetchedAtEpochSec) {
+                    mutableLongStateOf(maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec))
+                }
+                LaunchedEffect(snapshot.fetchedAtEpochSec, lifecycleOwner) {
+                    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        liveNowEpochSec = maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec)
+                        while (true) {
+                            delay(1.minutes)
+                            liveNowEpochSec = maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec)
+                        }
+                    }
+                }
+
                 val todayIso = remember(snapshot.fetchedAtEpochSec, snapshot.timezoneId) {
                     val zone = runCatching { ZoneId.of(snapshot.timezoneId) }.getOrDefault(ZoneId.of("UTC"))
                     Instant.ofEpochSecond(snapshot.fetchedAtEpochSec).atZone(zone).toLocalDate().toString()
+                }
+                val todayIdx = remember(snapshot.daily, todayIso) {
+                    snapshot.daily.indexOfFirst { it.localDateIso == todayIso }.takeIf { it >= 0 } ?: 0
+                }
+                val providersFooterText = remember(snapshot.activeProviders) {
+                    "Data sources: " + snapshot.activeProviders.joinToString(" • ") { it.displayName }
                 }
 
                 if (showWarningsSheet && snapshot.warnings.isNotEmpty()) {
@@ -457,7 +491,14 @@ private fun WeatherPlacePage(
                 val listState = rememberLazyListState()
                 val density = LocalDensity.current
                 val fadeHeightPx = with(density) { 24.dp.toPx() }
-                val topFadeFraction by remember(fadeHeightPx) {
+                // Keep as State (read ONLY in graphicsLayer & drawWithCache) so scrolling triggers
+                // zero recompositions and avoids allocating an offscreen GPU layer when at top.
+                val isScrolledState = remember {
+                    derivedStateOf {
+                        (listState.firstVisibleItemIndex > 0) || (listState.firstVisibleItemScrollOffset > 0)
+                    }
+                }
+                val topFadeFractionState = remember(fadeHeightPx) {
                     derivedStateOf {
                         when {
                             listState.firstVisibleItemIndex > 0 -> 1f
@@ -471,20 +512,40 @@ private fun WeatherPlacePage(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            val activeFadePx = fadeHeightPx * topFadeFraction
-                            if ((activeFadePx > 0.5f) && (size.height > 1f)) {
-                                val stop = (activeFadePx / size.height).coerceIn(0.001f, 0.25f)
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0f to Color.Transparent,
-                                        stop to Color.Black,
-                                        1f to Color.Black,
-                                    ),
-                                    blendMode = BlendMode.DstIn,
-                                )
+                        .graphicsLayer {
+                            compositingStrategy = if (isScrolledState.value) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
+                            }
+                        }
+                        .drawWithCache {
+                            val fullStop = if (size.height > 1f) {
+                                (fadeHeightPx / size.height).coerceIn(0.001f, 0.25f)
+                            } else {
+                                0.001f
+                            }
+                            val fullFadeBrush = Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                fullStop to Color.Black,
+                                1f to Color.Black,
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                val frac = topFadeFractionState.value
+                                if ((frac > 0.01f) && (size.height > 1f)) {
+                                    val brush = if (frac >= 0.999f) {
+                                        fullFadeBrush
+                                    } else {
+                                        val stop = ((fadeHeightPx * frac) / size.height).coerceIn(0.001f, 0.25f)
+                                        Brush.verticalGradient(
+                                            0f to Color.Transparent,
+                                            stop to Color.Black,
+                                            1f to Color.Black,
+                                        )
+                                    }
+                                    drawRect(brush = brush, blendMode = BlendMode.DstIn)
+                                }
                             }
                         },
                     contentPadding = PaddingValues(
@@ -497,7 +558,7 @@ private fun WeatherPlacePage(
                 ) {
                     // Temporary Preview Action Banner
                     if (isPreview) {
-                        item(key = "preview_bar") {
+                        item(key = "preview_bar", contentType = "preview_bar") {
                             Surface(
                                 shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -529,7 +590,7 @@ private fun WeatherPlacePage(
                     }
 
                     // Hero Current Weather Section
-                    item(key = "hero") {
+                    item(key = "hero", contentType = "hero") {
                         HeroWeatherSection(
                             place = place,
                             snapshot = snapshot,
@@ -537,12 +598,15 @@ private fun WeatherPlacePage(
                             warningNote = weatherState.warningNote,
                             contentColor = skyContentColor,
                             secondaryColor = skySecondaryColor,
+                            use24Hour = use24Hour,
+                            locale = locale,
+                            liveNowEpochSec = liveNowEpochSec,
                         )
                     }
 
                     // Weather Warnings Banner
                     if (snapshot.warnings.isNotEmpty()) {
-                        item(key = "warnings") {
+                        item(key = "warnings", contentType = "warnings") {
                             WeatherWarningsBanner(
                                 warnings = snapshot.warnings,
                                 onClick = { showWarningsSheet = true },
@@ -551,7 +615,7 @@ private fun WeatherPlacePage(
                     }
 
                     // Compact Core Current Conditions (Humidity, colored UV, Wind, Pressure + unfoldable details)
-                    item(key = "core_metrics") {
+                    item(key = "core_metrics", contentType = "core_metrics") {
                         CompactCurrentMetricsCard(
                             current = snapshot.current,
                             units = units,
@@ -562,7 +626,7 @@ private fun WeatherPlacePage(
                     }
 
                     // Swipeable Hourly Ensemble Graph
-                    item(key = "hourly") {
+                    item(key = "hourly", contentType = "hourly") {
                         HourlyEnsembleGraphCard(
                             hourly = snapshot.hourly,
                             nowEpochSec = snapshot.fetchedAtEpochSec,
@@ -571,11 +635,13 @@ private fun WeatherPlacePage(
                             cardColor = skyCardColor,
                             contentColor = skyContentColor,
                             secondaryContentColor = skySecondaryColor,
+                            use24HourOverride = use24Hour,
+                            localeOverride = locale,
                         )
                     }
 
                     // Swipeable Daily Forecast & Range Bars
-                    item(key = "daily") {
+                    item(key = "daily", contentType = "daily") {
                         DailyForecastCard(
                             daily = snapshot.daily,
                             todayDateIso = todayIso,
@@ -583,11 +649,12 @@ private fun WeatherPlacePage(
                             cardColor = skyCardColor,
                             contentColor = skyContentColor,
                             secondaryContentColor = skySecondaryColor,
+                            localeOverride = locale,
                         )
                     }
 
                     // Static Rain Radar Preview Card (non-moving by default; tap for full animation)
-                    item(key = "radar_entry") {
+                    item(key = "radar_entry", contentType = "radar_entry") {
                         RadarPreviewCard(
                             latitude = place.latitude,
                             longitude = place.longitude,
@@ -599,12 +666,14 @@ private fun WeatherPlacePage(
                             contentColor = skyContentColor,
                             refreshKey = snapshot.fetchedAtEpochSec,
                             onClick = onOpenRadar,
+                            use24HourOverride = use24Hour,
+                            localeOverride = locale,
                         )
                     }
 
                     // Air Quality Panel (with 24h hourly trend)
                     snapshot.airQuality?.let { aqi ->
-                        item(key = "aqi") {
+                        item(key = "aqi", contentType = "aqi") {
                             AirQualityCard(
                                 airQuality = aqi,
                                 nowEpochSec = snapshot.fetchedAtEpochSec,
@@ -613,13 +682,15 @@ private fun WeatherPlacePage(
                                 cardColor = skyCardColor,
                                 contentColor = skyContentColor,
                                 secondaryContentColor = skySecondaryColor,
+                                use24HourOverride = use24Hour,
+                                localeOverride = locale,
                             )
                         }
                     }
 
                     // Pollen Panel
                     snapshot.pollen?.let { pollen ->
-                        item(key = "pollen") {
+                        item(key = "pollen", contentType = "pollen") {
                             PollenCard(
                                 pollen = pollen,
                                 cardColor = skyCardColor,
@@ -631,9 +702,7 @@ private fun WeatherPlacePage(
 
                     // Sun, Twilight (Golden/Blue Hour & Civil/Nautical/Astro) & Moon Panel
                     snapshot.sunMoon?.let { sunMoon ->
-                        item(key = "sun_moon") {
-                            val todayIdx = snapshot.daily.indexOfFirst { it.localDateIso == todayIso }
-                                .takeIf { it >= 0 } ?: 0
+                        item(key = "sun_moon", contentType = "sun_moon") {
                             SunMoonCard(
                                 sunMoon = sunMoon,
                                 latitude = place.latitude,
@@ -646,15 +715,17 @@ private fun WeatherPlacePage(
                                 secondaryContentColor = skySecondaryColor,
                                 tomorrowDaily = snapshot.daily.getOrNull(todayIdx + 1),
                                 dayAfterTomorrowDaily = snapshot.daily.getOrNull(todayIdx + 2),
+                                use24HourOverride = use24Hour,
+                                localeOverride = locale,
+                                liveNowEpochSecOverride = liveNowEpochSec,
                             )
                         }
                     }
 
                     // Attribution & Active Ensemble Footer
-                    item(key = "attribution") {
-                        val providers = snapshot.activeProviders.joinToString(" • ") { it.displayName }
+                    item(key = "attribution", contentType = "attribution") {
                         Text(
-                            text = "Data sources: $providers",
+                            text = providersFooterText,
                             style = MaterialTheme.typography.labelSmall,
                             color = skySecondaryColor.copy(alpha = 0.85f),
                             textAlign = TextAlign.Center,
@@ -677,30 +748,16 @@ private fun HeroWeatherSection(
     warningNote: String?,
     contentColor: Color,
     secondaryColor: Color,
+    use24Hour: Boolean,
+    locale: Locale,
+    liveNowEpochSec: Long,
 ) {
     val current = snapshot.current
     val today = snapshot.daily.firstOrNull()
-    val context = LocalContext.current
-    val locale = LocalLocale.current.platformLocale
-    val use24Hour = remember(units.timeFormat) { TimeFormatHelper.is24Hour(context, units.timeFormat) }
-
-    var nowEpochSec by remember(snapshot.fetchedAtEpochSec) {
-        mutableLongStateOf(maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec))
-    }
-    LifecycleResumeEffect(snapshot.fetchedAtEpochSec) {
-        nowEpochSec = maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec)
-        onPauseOrDispose {}
-    }
-    LaunchedEffect(snapshot.fetchedAtEpochSec) {
-        while (true) {
-            delay(1.minutes)
-            nowEpochSec = maxOf(Instant.now().epochSecond, snapshot.fetchedAtEpochSec)
-        }
-    }
-    val updatedLabel = remember(snapshot.fetchedAtEpochSec, nowEpochSec, use24Hour, locale) {
+    val updatedLabel = remember(snapshot.fetchedAtEpochSec, liveNowEpochSec, use24Hour, locale) {
         TimeFormatHelper.formatLastUpdated(
             fetchedAtEpochSec = snapshot.fetchedAtEpochSec,
-            nowEpochSec = nowEpochSec,
+            nowEpochSec = liveNowEpochSec,
             use24Hour = use24Hour,
             locale = locale,
         )
