@@ -278,4 +278,58 @@ class ProviderParsingTest {
         )
         assertEquals(listOf("2025-12-04"), combined.daily.map { it.localDateIso })
     }
+
+    @Test
+    fun hourlyToDailyAggregatorDropsPartialTrailingStubsAndPreservesLateNightToday() {
+        val zone = java.time.ZoneId.of("Europe/Berlin")
+        val day1Late = listOf(22, 23).map { hour ->
+            val epoch = java.time.LocalDate.of(2026, 12, 6).atTime(hour, 0).atZone(zone).toEpochSecond()
+            RawHourlyPoint(epoch, WeatherCondition.CLEAR, false, 4.0)
+        }
+        val day2Full = (0..23).map { hour ->
+            val epoch = java.time.LocalDate.of(2026, 12, 7).atTime(hour, 0).atZone(zone).toEpochSecond()
+            RawHourlyPoint(epoch, WeatherCondition.PARTLY_CLOUDY, hour in 8..16, 2.0 + hour * 0.2)
+        }
+        // Simulates a UTC 23:00Z boundary record spilling onto 00:00 CET of the next local day.
+        val day3Stub = listOf(
+            RawHourlyPoint(
+                epochSec = java.time.LocalDate.of(2026, 12, 8).atTime(0, 0).atZone(zone).toEpochSecond(),
+                condition = WeatherCondition.CLEAR,
+                isDay = false,
+                temperatureC = 1.0,
+            ),
+        )
+
+        val result = HourlyToDailyAggregator.aggregate(day1Late + day2Full + day3Stub, "Europe/Berlin")
+        assertEquals(listOf("2026-12-06", "2026-12-07"), result.map { it.localDateIso })
+    }
+
+    @Test
+    fun hourlyToDailyAggregatorHandlesMetNorwayBareTerminalInstant() {
+        fun utc(iso: String): Long = java.time.Instant.parse(iso).epochSecond
+
+        val fullDay = listOf(
+            RawHourlyPoint(utc("2026-12-15T00:00:00Z"), WeatherCondition.OVERCAST, false, 3.0, precipitationMm = 0.0),
+            RawHourlyPoint(utc("2026-12-15T06:00:00Z"), WeatherCondition.PARTLY_CLOUDY, true, 5.0, precipitationMm = 0.0),
+            RawHourlyPoint(utc("2026-12-15T12:00:00Z"), WeatherCondition.SLIGHT_RAIN, true, 8.0, precipitationMm = 0.5),
+            RawHourlyPoint(utc("2026-12-15T18:00:00Z"), WeatherCondition.OVERCAST, false, 4.0, precipitationMm = 0.0),
+        )
+        // Only 1 real 6h interval (01:00 CET) + bare terminal instant (07:00 CET) = 6h effective coverage -> drop.
+        val shortTail = listOf(
+            RawHourlyPoint(utc("2026-12-16T00:00:00Z"), WeatherCondition.OVERCAST, false, 2.0, precipitationMm = 0.0),
+            RawHourlyPoint(utc("2026-12-16T06:00:00Z"), WeatherCondition.UNKNOWN, null, 2.0),
+        )
+        val dropped = HourlyToDailyAggregator.aggregate(fullDay + shortTail, "Europe/Berlin")
+        assertEquals(listOf("2026-12-15"), dropped.map { it.localDateIso })
+
+        // 3 real 6h intervals (01:00, 07:00, 13:00 CET) + bare terminal instant (19:00 CET) = 18h coverage -> keep.
+        val completeTail = listOf(
+            RawHourlyPoint(utc("2026-12-16T00:00:00Z"), WeatherCondition.OVERCAST, false, 2.0, precipitationMm = 0.0),
+            RawHourlyPoint(utc("2026-12-16T06:00:00Z"), WeatherCondition.PARTLY_CLOUDY, true, 4.0, precipitationMm = 0.0),
+            RawHourlyPoint(utc("2026-12-16T12:00:00Z"), WeatherCondition.CLEAR, true, 9.0, precipitationMm = 0.0),
+            RawHourlyPoint(utc("2026-12-16T18:00:00Z"), WeatherCondition.UNKNOWN, null, 5.0),
+        )
+        val kept = HourlyToDailyAggregator.aggregate(fullDay + completeTail, "Europe/Berlin")
+        assertEquals(listOf("2026-12-15", "2026-12-16"), kept.map { it.localDateIso })
+    }
 }

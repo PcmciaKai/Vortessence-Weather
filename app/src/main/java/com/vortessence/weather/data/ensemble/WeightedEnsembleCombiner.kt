@@ -28,6 +28,9 @@ import kotlin.math.abs
  */
 object WeightedEnsembleCombiner {
 
+    /** Maximum number of calendar days exposed in the daily ensemble forecast (today + 9 days). */
+    const val MAX_DAILY_FORECAST_DAYS = 10
+
     fun combine(
         place: WeatherPlace,
         forecasts: List<ProviderForecast>,
@@ -381,7 +384,7 @@ object WeightedEnsembleCombiner {
                 daylightDurationSec = daylight,
                 moonPhaseFraction = MeteorologyMath.moonPhaseFraction(epochSec + 43_200L),
             )
-        }
+        }.take(MAX_DAILY_FORECAST_DAYS)
     }
 
     private fun <T> combineOptionalScalar(

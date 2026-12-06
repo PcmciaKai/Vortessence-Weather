@@ -34,11 +34,16 @@ class BrightSkyDwdProvider(
         val now = Instant.now()
         // Start 3 hours in the past so barometric pressure tendency is always available even near midnight.
         val startTimestamp = now.minus(3, ChronoUnit.HOURS).truncatedTo(ChronoUnit.HOURS)
-        val endDate = now.atZone(zone).toLocalDate().plusDays(9)
+        // Align the 10-day window to 23:00 in the place's local timezone so UTC+ offsets
+        // do not spill a 00:00/01:00 stub record onto the 11th local calendar day.
+        val endTimestamp = now.atZone(zone).toLocalDate().plusDays(10)
+            .atStartOfDay(zone)
+            .minusHours(1)
+            .toInstant()
 
         val lat = String.format(Locale.US, "%.4f", place.latitude)
         val lon = String.format(Locale.US, "%.4f", place.longitude)
-        val url = "$BASE_URL/weather?lat=$lat&lon=$lon&date=$startTimestamp&last_date=$endDate&units=dwd"
+        val url = "$BASE_URL/weather?lat=$lat&lon=$lon&date=$startTimestamp&last_date=$endTimestamp&units=dwd"
 
         val body = networkClient.getString(url)
         val dto = networkClient.json.decodeFromString<BrightSkyWeatherResponseDto>(body)

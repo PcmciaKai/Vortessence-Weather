@@ -94,6 +94,7 @@ import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WeatherSnapshot
 import com.vortessence.weather.core.model.WeatherWarning
+import com.vortessence.weather.data.ensemble.WeightedEnsembleCombiner
 import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
 import com.vortessence.weather.ui.radar.RadarPreviewCard
@@ -475,6 +476,12 @@ private fun WeatherPlacePage(
                 val todayIdx = remember(snapshot.daily, todayIso) {
                     snapshot.daily.indexOfFirst { it.localDateIso == todayIso }.takeIf { it >= 0 } ?: 0
                 }
+                val visibleDaily = remember(snapshot.daily, todayIso) {
+                    snapshot.daily
+                        .filter { it.localDateIso >= todayIso }
+                        .ifEmpty { snapshot.daily }
+                        .take(WeightedEnsembleCombiner.MAX_DAILY_FORECAST_DAYS)
+                }
                 val providersFooterText = remember(snapshot.activeProviders) {
                     "Data sources: " + snapshot.activeProviders.joinToString(" • ") { it.displayName }
                 }
@@ -643,7 +650,7 @@ private fun WeatherPlacePage(
                     // Swipeable Daily Forecast & Range Bars
                     item(key = "daily", contentType = "daily") {
                         DailyForecastCard(
-                            daily = snapshot.daily,
+                            daily = visibleDaily,
                             todayDateIso = todayIso,
                             units = units,
                             cardColor = skyCardColor,

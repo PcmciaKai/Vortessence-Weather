@@ -13,6 +13,14 @@ import java.time.ZoneId
  */
 object HourlyToDailyAggregator {
 
+    /**
+     * Minimum effective forecast coverage required on the final calendar day when aggregating
+     * multi-day timeseries. Drops partial trailing spillover days (e.g. UTC-to-local midnight
+     * crossings or MET Norway's terminal instant without a next_6_hours interval) so they never
+     * spawn sparse extra days or skew the last day's min/max temperature and precipitation sum.
+     */
+    private const val MIN_TRAILING_DAY_COVERAGE_HOURS = 18.0
+
     fun aggregate(
         hourly: List<RawHourlyPoint>,
         timezoneId: String,
@@ -20,6 +28,7 @@ object HourlyToDailyAggregator {
         if (hourly.isEmpty()) return emptyList()
         val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
         val sorted = hourly.sortedBy { it.epochSec }
+        val lastPoint = sorted.last()
 
         // Compute effective step duration (hours) for each sample from spacing to the next point.
         val stepHoursByEpoch = HashMap<Long, Double>(sorted.size)
@@ -42,11 +51,29 @@ object HourlyToDailyAggregator {
             grouped.getOrPut(date) { mutableListOf() } += point
         }
 
-        return grouped.entries.sortedBy { it.key }.mapNotNull { (date, points) ->
-            if (points.isEmpty()) return@mapNotNull null
+        val sortedEntries = grouped.entries.sortedBy { it.key }
+        return sortedEntries.mapIndexedNotNull { index, (date, points) ->
+            if (points.isEmpty()) return@mapIndexedNotNull null
+
+            // Never drop Today (index 0) late at night or single-day datasets, only incomplete
+            // trailing days at the end of a multi-day forecast horizon.
+            if (index == sortedEntries.lastIndex && sortedEntries.size > 1) {
+                val coveredHours = points.sumOf { pt ->
+                    // Providers such as MET Norway emit a bare terminal instant with no forward
+                    // next_1_hours / next_6_hours summary block; do not count it as a 6h interval.
+                    val isBareTerminalInstant = pt === lastPoint &&
+                        pt.condition == WeatherCondition.UNKNOWN &&
+                        pt.precipitationMm == null &&
+                        pt.precipitationProbabilityPercent == null
+                    if (isBareTerminalInstant) 0.0 else (stepHoursByEpoch[pt.epochSec] ?: 1.0)
+                }
+                if (coveredHours < MIN_TRAILING_DAY_COVERAGE_HOURS) {
+                    return@mapIndexedNotNull null
+                }
+            }
 
             val temps = points.map { it.temperatureC }.filter { it.isFinite() }
-            if (temps.isEmpty()) return@mapNotNull null
+            if (temps.isEmpty()) return@mapIndexedNotNull null
 
             val apparentTemps = points.mapNotNull { it.apparentTemperatureC }.filter { it.isFinite() }
             val precipProbs = points.mapNotNull { it.precipitationProbabilityPercent }.filter { it.isFinite() }

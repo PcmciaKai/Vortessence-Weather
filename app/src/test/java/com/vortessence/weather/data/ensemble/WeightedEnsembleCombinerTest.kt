@@ -188,4 +188,55 @@ class WeightedEnsembleCombinerTest {
 
         assertEquals(WeatherCondition.THUNDERSTORM, snapshot.current.condition)
     }
+
+    @Test
+    fun combineDailyCapsForecastAtTenDaysEvenWhenProviderReturnsMore() {
+        val zone = java.time.ZoneId.of("Europe/Berlin")
+        val startDate = java.time.LocalDate.of(2026, 12, 6)
+        val now = startDate.atTime(12, 0).atZone(zone).toEpochSecond()
+
+        fun makeDaily(count: Int) = (0 until count).map { offset ->
+            val date = startDate.plusDays(offset.toLong())
+            RawDailyPoint(
+                localDateIso = date.toString(),
+                epochSec = date.atStartOfDay(zone).toEpochSecond(),
+                condition = if (offset < 10) WeatherCondition.PARTLY_CLOUDY else WeatherCondition.UNKNOWN,
+                temperatureMinC = 2.0,
+                temperatureMaxC = if (offset < 10) 9.0 else 2.0,
+            )
+        }
+
+        val openMeteo = ProviderForecast(
+            providerId = WeatherProviderId.OPEN_METEO_AUTO,
+            timezoneId = "Europe/Berlin",
+            utcOffsetSeconds = 3600,
+            fetchedAtEpochSec = now,
+            current = RawCurrentWeather(now, WeatherCondition.PARTLY_CLOUDY, true, 7.0),
+            hourly = emptyList(),
+            daily = makeDaily(10),
+        )
+        val metNo = ProviderForecast(
+            providerId = WeatherProviderId.MET_NORWAY,
+            timezoneId = "Europe/Berlin",
+            utcOffsetSeconds = 3600,
+            fetchedAtEpochSec = now,
+            current = RawCurrentWeather(now, WeatherCondition.PARTLY_CLOUDY, true, 7.0),
+            hourly = emptyList(),
+            daily = makeDaily(12),
+        )
+
+        val snapshot = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(openMeteo, metNo),
+            weights = mapOf(
+                WeatherProviderId.OPEN_METEO_AUTO to 1.0,
+                WeatherProviderId.MET_NORWAY to 1.0,
+            ),
+            nowEpochSec = now,
+        )
+
+        assertEquals(WeightedEnsembleCombiner.MAX_DAILY_FORECAST_DAYS, snapshot.daily.size)
+        assertEquals("2026-12-06", snapshot.daily.first().localDateIso)
+        assertEquals("2026-12-15", snapshot.daily.last().localDateIso)
+    }
 }
