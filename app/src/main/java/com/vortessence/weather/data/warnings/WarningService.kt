@@ -130,8 +130,8 @@ class WarningService(
 
                 WeatherWarning(
                     id = alert.alertId ?: "dwd_${alert.id ?: headline.hashCode()}",
-                    title = event.ifBlank { headline },
-                    headline = headline,
+                    title = capitalizeSentenceStart(event.ifBlank { headline }, locale),
+                    headline = capitalizeSentenceStart(headline, locale),
                     description = description,
                     instruction = instruction?.takeIf { it.isNotBlank() },
                     severity = parseSeverity(alert.severity),
@@ -150,8 +150,8 @@ class WarningService(
                 val headline = p.headline ?: p.event ?: return@mapNotNull null
                 WeatherWarning(
                     id = p.id ?: feature.id ?: "nws_${headline.hashCode()}",
-                    title = p.event ?: headline,
-                    headline = headline,
+                    title = capitalizeSentenceStart(p.event ?: headline, Locale.US),
+                    headline = capitalizeSentenceStart(headline, Locale.US),
                     description = p.description.orEmpty(),
                     instruction = p.instruction?.takeIf { it.isNotBlank() },
                     severity = parseSeverity(p.severity),
@@ -227,10 +227,11 @@ class WarningService(
                                 areaDesc.contains(place.name, ignoreCase = true) ||
                                 (place.adminRegion != null && areaDesc.contains(place.adminRegion, ignoreCase = true))
                             if (matchesArea && title.isNotBlank()) {
+                                val locale = Locale.getDefault()
                                 warnings += WeatherWarning(
                                     id = id.trim().ifBlank { "meteoalarm_${title.hashCode()}" },
-                                    title = event.trim().ifBlank { title.trim() },
-                                    headline = title.trim(),
+                                    title = capitalizeSentenceStart(event.trim().ifBlank { title.trim() }, locale),
+                                    headline = capitalizeSentenceStart(title.trim(), locale),
                                     description = summary.trim(),
                                     severity = parseSeverity(severity.trim()),
                                     eventType = event.trim(),
@@ -246,6 +247,14 @@ class WarningService(
                 eventType = parser.next()
             }
             return warnings
+        }
+
+        internal fun capitalizeSentenceStart(raw: String, locale: Locale = Locale.getDefault()): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return trimmed
+            return trimmed.replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+            }
         }
 
         private fun parseSeverity(raw: String?): WarningSeverity = when (raw?.trim()?.lowercase(Locale.US)) {

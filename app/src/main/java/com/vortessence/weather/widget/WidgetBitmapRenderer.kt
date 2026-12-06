@@ -5,10 +5,12 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Build
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
@@ -598,35 +600,48 @@ object WidgetBitmapRenderer {
         val w = side.toFloat()
         val h = side.toFloat()
 
-        val cloudLight = 0xFFF3F6FC.toInt()
-        val cloudDark = 0xFFB5C4D8.toInt()
-        val snowColor = 0xFFE3F2FF.toInt()
-        val boltColor = 0xFFFFD54F.toInt()
+        val cloudLightTop = 0xFFFFFFFF.toInt()
+        val cloudLightBottom = 0xFFDCE6F4.toInt()
+        val cloudDarkTop = 0xFFC5D3E5.toInt()
+        val cloudDarkBottom = 0xFF93A7C2.toInt()
+        val snowColor = 0xFFE8F4FF.toInt()
 
         when (condition) {
             WeatherCondition.CLEAR -> {
-                if (isDay) drawSun(canvas, w * 0.5f, h * 0.5f, w * 0.25f)
-                else drawMoon(canvas, w * 0.5f, h * 0.5f, w * 0.34f)
+                if (isDay) {
+                    drawSun(canvas, w * 0.5f, h * 0.5f, w * 0.25f)
+                } else {
+                    drawMoon(canvas, w * 0.48f, h * 0.52f, w * 0.36f)
+                    drawSparkleStar(canvas, w * 0.73f, h * 0.27f, w * 0.088f, 0xFFDCE8FF.toInt())
+                    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xC7DCE8FF.toInt() }
+                    canvas.drawCircle(w * 0.82f, h * 0.44f, w * 0.034f, dotPaint)
+                }
             }
             WeatherCondition.MAINLY_CLEAR, WeatherCondition.PARTLY_CLOUDY -> {
-                if (isDay) drawSun(canvas, w * 0.62f, h * 0.39f, w * 0.175f)
-                else drawMoon(canvas, w * 0.63f, h * 0.39f, w * 0.20f)
-                drawCloud(canvas, w * 0.44f, h * 0.69f, w * 0.72f, cloudLight)
+                if (isDay) {
+                    drawSun(canvas, w * 0.62f, h * 0.38f, w * 0.175f)
+                } else {
+                    drawMoon(canvas, w * 0.66f, h * 0.35f, w * 0.26f)
+                    drawSparkleStar(canvas, w * 0.84f, h * 0.19f, w * 0.058f, 0xE0E3EDFF.toInt())
+                }
+                drawCloud(canvas, w * 0.44f, h * 0.68f, w * 0.72f, cloudLightTop, cloudLightBottom)
             }
             WeatherCondition.OVERCAST -> {
-                drawCloud(canvas, w * 0.58f, h * 0.45f, w * 0.58f, cloudDark)
-                drawCloud(canvas, w * 0.45f, h * 0.62f, w * 0.74f, cloudLight)
+                drawCloud(canvas, w * 0.58f, h * 0.45f, w * 0.58f, cloudDarkTop, cloudDarkBottom)
+                drawCloud(canvas, w * 0.45f, h * 0.62f, w * 0.74f, cloudLightTop, cloudLightBottom)
             }
             WeatherCondition.FOG, WeatherCondition.DEPOSITING_RIME_FOG -> {
-                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.70f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.40f, w * 0.70f, cloudDarkTop, cloudDarkBottom)
                 val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    strokeWidth = w * 0.085f
+                    strokeWidth = w * 0.072f
                     strokeCap = Paint.Cap.ROUND
-                    color = cloudLight
+                    color = 0xEBFFFFFF.toInt()
                 }
-                canvas.drawLine(w * 0.16f, h * 0.70f, w * 0.84f, h * 0.70f, linePaint)
-                linePaint.color = cloudDark
-                canvas.drawLine(w * 0.24f, h * 0.85f, w * 0.76f, h * 0.85f, linePaint)
+                canvas.drawLine(w * 0.16f, h * 0.65f, w * 0.84f, h * 0.65f, linePaint)
+                linePaint.color = 0xCCDCE6F4.toInt()
+                canvas.drawLine(w * 0.23f, h * 0.77f, w * 0.77f, h * 0.77f, linePaint)
+                linePaint.color = 0xADC5D3E5.toInt()
+                canvas.drawLine(w * 0.32f, h * 0.89f, w * 0.68f, h * 0.89f, linePaint)
             }
             WeatherCondition.LIGHT_DRIZZLE,
             WeatherCondition.MODERATE_DRIZZLE,
@@ -636,14 +651,14 @@ object WidgetBitmapRenderer {
             WeatherCondition.MODERATE_RAIN,
             WeatherCondition.RAIN_SHOWERS,
             -> {
-                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.72f, cloudLight)
+                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.72f, cloudLightTop, cloudLightBottom)
                 drawRain(canvas, w, h, heavy = false)
             }
             WeatherCondition.HEAVY_RAIN,
             WeatherCondition.FREEZING_RAIN,
             WeatherCondition.HEAVY_RAIN_SHOWERS,
             -> {
-                drawCloud(canvas, w * 0.5f, h * 0.40f, w * 0.74f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.40f, w * 0.74f, cloudDarkTop, cloudDarkBottom)
                 drawRain(canvas, w, h, heavy = true)
             }
             WeatherCondition.SLIGHT_SNOW,
@@ -652,44 +667,68 @@ object WidgetBitmapRenderer {
             WeatherCondition.SNOW_GRAINS,
             WeatherCondition.SNOW_SHOWERS,
             -> {
-                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.72f, cloudLight)
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = snowColor }
-                val r = w * 0.068f
-                canvas.drawCircle(w * 0.30f, h * 0.75f, r, p)
-                canvas.drawCircle(w * 0.50f, h * 0.84f, r, p)
-                canvas.drawCircle(w * 0.70f, h * 0.75f, r, p)
+                drawCloud(canvas, w * 0.5f, h * 0.42f, w * 0.72f, cloudLightTop, cloudLightBottom)
+                val flakeR = w * 0.082f
+                drawSnowflake(canvas, w * 0.30f, h * 0.74f, flakeR, snowColor)
+                drawSnowflake(canvas, w * 0.50f, h * 0.85f, flakeR, snowColor)
+                drawSnowflake(canvas, w * 0.70f, h * 0.74f, flakeR, snowColor)
             }
             WeatherCondition.THUNDERSTORM, WeatherCondition.THUNDERSTORM_WITH_HAIL -> {
-                drawCloud(canvas, w * 0.5f, h * 0.38f, w * 0.74f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.38f, w * 0.74f, cloudDarkTop, cloudDarkBottom)
                 val bolt = Path().apply {
-                    moveTo(w * 0.54f, h * 0.52f)
-                    lineTo(w * 0.36f, h * 0.73f)
-                    lineTo(w * 0.50f, h * 0.73f)
+                    moveTo(w * 0.54f, h * 0.50f)
+                    lineTo(w * 0.36f, h * 0.72f)
+                    lineTo(w * 0.49f, h * 0.72f)
                     lineTo(w * 0.42f, h * 0.94f)
-                    lineTo(w * 0.67f, h * 0.66f)
-                    lineTo(w * 0.53f, h * 0.66f)
+                    lineTo(w * 0.66f, h * 0.65f)
+                    lineTo(w * 0.53f, h * 0.65f)
                     close()
                 }
-                canvas.drawPath(bolt, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = boltColor })
+                val boltPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f,
+                        h * 0.50f,
+                        0f,
+                        h * 0.94f,
+                        0xFFFFE566.toInt(),
+                        0xFFFFA726.toInt(),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawPath(bolt, boltPaint)
+                if (condition == WeatherCondition.THUNDERSTORM_WITH_HAIL) {
+                    val hailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = snowColor }
+                    val hailR = w * 0.048f
+                    canvas.drawCircle(w * 0.27f, h * 0.78f, hailR, hailPaint)
+                    canvas.drawCircle(w * 0.74f, h * 0.78f, hailR, hailPaint)
+                }
             }
             WeatherCondition.UNKNOWN -> {
-                drawCloud(canvas, w * 0.5f, h * 0.56f, w * 0.72f, cloudDark)
+                drawCloud(canvas, w * 0.5f, h * 0.56f, w * 0.72f, cloudDarkTop, cloudDarkBottom)
             }
         }
         return bitmap
     }
 
     private fun drawSun(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        val sunColor = 0xFFFFC446.toInt()
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = sunColor }
+        val shader = LinearGradient(
+            cx - radius,
+            cy - radius,
+            cx + radius,
+            cy + radius,
+            0xFFFFDE59.toInt(),
+            0xFFFFA726.toInt(),
+            Shader.TileMode.CLAMP,
+        )
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
         canvas.drawCircle(cx, cy, radius, fill)
         val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = sunColor
-            strokeWidth = (radius * 0.28f).coerceAtLeast(2f)
+            this.shader = shader
+            strokeWidth = (radius * 0.26f).coerceAtLeast(2f)
             strokeCap = Paint.Cap.ROUND
         }
-        val r1 = radius * 1.32f
-        val r2 = radius * 1.68f
+        val r1 = radius * 1.30f
+        val r2 = radius * 1.66f
         for (i in 0 until 8) {
             val angle = ((i * 45.0) * PI) / 180.0
             val cosA = cos(angle).toFloat()
@@ -699,45 +738,99 @@ object WidgetBitmapRenderer {
     }
 
     private fun drawMoon(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFD6E4FF.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = radius * 0.42f
-            strokeCap = Paint.Cap.ROUND
+        val outer = Path().apply {
+            addCircle(cx, cy, radius, Path.Direction.CW)
         }
-        val r = radius * 0.76f
-        val rect = RectF(cx - r, cy - r, cx + r, cy + r)
-        canvas.drawArc(rect, 35f, 235f, false, paint)
+        val cutout = Path().apply {
+            addCircle(cx + radius * 0.42f, cy - radius * 0.34f, radius * 0.88f, Path.Direction.CW)
+        }
+        outer.op(cutout, Path.Op.DIFFERENCE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cx - radius,
+                cy - radius,
+                cx + radius,
+                cy + radius,
+                0xFFDBE8FF.toInt(),
+                0xFF8AB2F5.toInt(),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawPath(outer, paint)
     }
 
-    private fun drawCloud(canvas: Canvas, cx: Float, cy: Float, width: Float, color: Int) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+    private fun drawSparkleStar(canvas: Canvas, cx: Float, cy: Float, radius: Float, color: Int) {
+        val inner = radius * 0.30f
+        val path = Path().apply {
+            moveTo(cx, cy - radius)
+            lineTo(cx + inner, cy - inner)
+            lineTo(cx + radius, cy)
+            lineTo(cx + inner, cy + inner)
+            lineTo(cx, cy + radius)
+            lineTo(cx - inner, cy + inner)
+            lineTo(cx - radius, cy)
+            lineTo(cx - inner, cy - inner)
+            close()
+        }
+        canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+    }
+
+    private fun drawCloud(canvas: Canvas, cx: Float, cy: Float, width: Float, topColor: Int, bottomColor: Int) {
         val baseHeight = width * 0.36f
         val left = cx - width * 0.5f
-        val top = cy - baseHeight * 0.3f
+        val top = cy - baseHeight * 0.30f
+        val mainPuffR = width * 0.255f
+        val rightPuffR = width * 0.20f
+        val mainPuffCy = top + baseHeight * 0.06f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                mainPuffCy - mainPuffR,
+                0f,
+                top + baseHeight,
+                topColor,
+                bottomColor,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawCircle(cx - width * 0.13f, mainPuffCy, mainPuffR, paint)
+        canvas.drawCircle(cx + width * 0.18f, top + baseHeight * 0.16f, rightPuffR, paint)
         val rect = RectF(left, top, left + width, top + baseHeight)
         val rx = baseHeight * 0.5f
         canvas.drawRoundRect(rect, rx, rx, paint)
-        canvas.drawCircle(cx - width * 0.14f, top + baseHeight * 0.08f, width * 0.25f, paint)
-        canvas.drawCircle(cx + width * 0.18f, top + baseHeight * 0.18f, width * 0.20f, paint)
     }
 
     private fun drawRain(canvas: Canvas, w: Float, h: Float, heavy: Boolean) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF63B3FF.toInt()
-            strokeWidth = w * 0.08f
+            color = 0xFF5EB4FF.toInt()
+            strokeWidth = w * 0.075f
             strokeCap = Paint.Cap.ROUND
         }
         val cols = if (heavy) listOf(0.26f, 0.43f, 0.60f, 0.76f) else listOf(0.32f, 0.51f, 0.70f)
+        val dropLen = if (heavy) 0.23f else 0.20f
         cols.forEachIndexed { idx, xFrac ->
             val yOffset = if (idx % 2 == 0) 0f else h * 0.07f
             canvas.drawLine(
                 w * xFrac,
                 h * 0.64f + yOffset,
                 w * (xFrac - 0.06f),
-                h * 0.86f + yOffset,
+                h * (0.64f + dropLen) + yOffset,
                 paint,
             )
+        }
+    }
+
+    private fun drawSnowflake(canvas: Canvas, cx: Float, cy: Float, radius: Float, color: Int) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            strokeWidth = (radius * 0.36f).coerceAtLeast(1.8f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        for (i in 0 until 3) {
+            val angle = (i * 60.0) * PI / 180.0
+            val dx = cos(angle).toFloat() * radius
+            val dy = sin(angle).toFloat() * radius
+            canvas.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, paint)
         }
     }
 }

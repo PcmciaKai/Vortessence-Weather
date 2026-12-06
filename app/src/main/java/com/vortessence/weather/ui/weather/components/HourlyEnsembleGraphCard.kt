@@ -329,7 +329,7 @@ private fun HourlyGraphLegendRow(
 }
 
 @Composable
-private fun LegendLineItem(
+internal fun LegendLineItem(
     label: String,
     color: Color,
     dashed: Boolean,
@@ -355,7 +355,7 @@ private fun LegendLineItem(
 }
 
 @Composable
-private fun LegendBandItem(
+internal fun LegendBandItem(
     label: String,
     color: Color,
     labelColor: Color,
@@ -591,14 +591,18 @@ private fun HourlyChartCanvas(
     ) {
         if (count == 0) return@Canvas
         val hasSecondaryCurve = (tab == HourlyMetricTab.TEMPERATURE) || (tab == HourlyMetricTab.WIND)
-        val padTop = 26.dp.toPx()
-        val padBottom = if (hasSecondaryCurve) 18.dp.toPx() else 5.dp.toPx()
+        val axisTopY = 26.dp.toPx()
+        val axisBottomY = size.height - 4.dp.toPx()
+        val curveTop = axisTopY
+        val curveBottom = (if (hasSecondaryCurve) axisBottomY - 16.dp.toPx() else axisBottomY)
+            .coerceAtLeast(curveTop + 1f)
         val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
-        val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+        val axisH = (axisBottomY - axisTopY).coerceAtLeast(1f)
+        val curveH = (curveBottom - curveTop).coerceAtLeast(1f)
 
-        // Subtle horizontal reference grid lines
+        // Subtle horizontal reference grid lines — bottom x-axis stays tightly 4dp above the time labels
         for (step in 0..3) {
-            val y = padTop + chartH * (step / 3f)
+            val y = axisTopY + axisH * (step / 3f)
             drawLine(
                 color = gridColor,
                 start = Offset(padHPx, y),
@@ -646,7 +650,7 @@ private fun HourlyChartCanvas(
 
         fun yFor(value: Double): Float {
             val norm = ((value - minYVal) / (maxYVal - minYVal).coerceAtLeast(1e-6)).coerceIn(0.0, 1.0)
-            return padTop + chartH * (1f - norm.toFloat())
+            return curveTop + curveH * (1f - norm.toFloat())
         }
 
         // Precipitation bars (mm) rendered behind probability curve
@@ -658,11 +662,11 @@ private fun HourlyChartCanvas(
             points.forEachIndexed { idx, pt ->
                 val mm = pt.precipitationMm?.weightedMean?.coerceAtLeast(0.0) ?: 0.0
                 if (mm > 0.01) {
-                    val barH = ((mm / maxMm).coerceIn(0.0, 1.0) * chartH * 0.85).toFloat().coerceAtLeast(4f)
+                    val barH = ((mm / maxMm).coerceIn(0.0, 1.0) * axisH * 0.85).toFloat().coerceAtLeast(4f)
                     val cx = xFor(idx)
                     drawRoundRect(
                         color = primaryColor.copy(alpha = if (idx == selectedIndex) 0.72f else 0.36f),
-                        topLeft = Offset(cx - barWidth / 2f, padTop + chartH - barH),
+                        topLeft = Offset(cx - barWidth / 2f, axisBottomY - barH),
                         size = Size(barWidth, barH),
                         cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
                     )
@@ -788,7 +792,7 @@ private fun HourlyChartCanvas(
             // Smart vertical placement so primary & secondary (feels-like / gusts) labels never collide:
             // whoever is higher on screen sits above its point, whoever is lower sits below its point.
             val secondaryAbovePrimary = (secY != null) && (secY < cy)
-            val bottomLimit = (size.height - 1.dp.toPx()).coerceAtLeast(padTop)
+            val bottomLimit = (axisBottomY - 1.dp.toPx()).coerceAtLeast(curveTop)
             val primYPos: Float
             val secYPos: Float?
 
@@ -841,8 +845,8 @@ private fun HourlyChartCanvas(
         val selX = xFor(selectedIndex)
         drawLine(
             color = indicatorColor.copy(alpha = 0.5f),
-            start = Offset(selX, padTop),
-            end = Offset(selX, padTop + chartH),
+            start = Offset(selX, axisTopY),
+            end = Offset(selX, axisBottomY),
             strokeWidth = 2f,
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
         )

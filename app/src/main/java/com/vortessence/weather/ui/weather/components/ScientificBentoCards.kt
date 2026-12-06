@@ -102,6 +102,9 @@ fun WeatherWarningsBanner(
     modifier: Modifier = Modifier,
 ) {
     if (warnings.isEmpty()) return
+    val locale = LocalLocale.current.platformLocale
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     val top = warnings.first()
     val (bg, fg) = when (top.severity) {
         WarningSeverity.EXTREME -> Color(0xFFD32F2F) to Color.White
@@ -109,6 +112,11 @@ fun WeatherWarningsBanner(
         WarningSeverity.MODERATE -> Color(0xFFFFB300) to Color(0xFF1F1600)
         WarningSeverity.MINOR, WarningSeverity.UNKNOWN -> Color(0xFFFFE082) to Color(0xFF261C00)
     }
+
+    val titleStyle = MaterialTheme.typography.titleMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+        color = fg,
+    )
 
     Card(
         modifier = modifier
@@ -130,16 +138,32 @@ fun WeatherWarningsBanner(
                 tint = fg,
             )
             Column(modifier = Modifier.weight(1f)) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val availableWidthPx = with(density) { maxWidth.toPx() }
+                    val bannerTitle = remember(warnings, availableWidthPx, titleStyle, locale) {
+                        formatAdaptiveWarningBannerTitle(
+                            warnings = warnings,
+                            availableWidthPx = availableWidthPx,
+                            locale = locale,
+                            measureWidthPx = { candidate ->
+                                textMeasurer.measure(
+                                    text = candidate,
+                                    style = titleStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                ).size.width.toFloat()
+                            },
+                        )
+                    }
+                    Text(
+                        text = bannerTitle,
+                        style = titleStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
-                    text = if (warnings.size > 1) "${top.title} (+${warnings.size - 1} more)" else top.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = top.headline.ifBlank { top.issuer },
+                    text = formatWarningSentenceStart(top.headline.ifBlank { top.issuer }, locale),
                     style = MaterialTheme.typography.bodyMedium,
                     color = fg.copy(alpha = 0.88f),
                     maxLines = 2,
@@ -148,6 +172,62 @@ fun WeatherWarningsBanner(
             }
         }
     }
+}
+
+internal fun formatWarningSentenceStart(raw: String, locale: java.util.Locale): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return trimmed
+    return trimmed.replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+    }
+}
+
+/**
+ * Fits as many active warning titles as cleanly fit on one line (grouping duplicate event names),
+ * falling back to `(+N more)` only for warnings that do not fit in [availableWidthPx].
+ */
+internal fun formatAdaptiveWarningBannerTitle(
+    warnings: List<WeatherWarning>,
+    availableWidthPx: Float,
+    locale: java.util.Locale,
+    measureWidthPx: (String) -> Float,
+): String {
+    if (warnings.isEmpty()) return ""
+    val normalizedTitles = warnings.map { formatWarningSentenceStart(it.title, locale) }
+    if (normalizedTitles.size == 1) return normalizedTitles.first()
+
+    // Group identical titles (preserving first-seen order) so overlapping DWD alerts read cleanly
+    val groups = LinkedHashMap<String, Pair<String, Int>>()
+    for (title in normalizedTitles) {
+        val key = title.lowercase(locale)
+        val existing = groups[key]
+        groups[key] = if (existing == null) title to 1 else existing.first to (existing.second + 1)
+    }
+    val groupList = groups.values.toList()
+    val totalCount = warnings.size
+
+    fun groupLabel(entry: Pair<String, Int>): String =
+        if (entry.second > 1) "${entry.first} (×${entry.second})" else entry.first
+
+    // 1. Try showing all warning groups
+    val allJoined = groupList.joinToString(" • ") { groupLabel(it) }
+    if (measureWidthPx(allJoined) <= availableWidthPx) return allJoined
+
+    // 2. Otherwise include as many leading groups as fit alongside the "(+N more)" suffix
+    for (shown in (groupList.size - 1) downTo 2) {
+        val shownGroups = groupList.take(shown)
+        val shownAlertCount = shownGroups.sumOf { it.second }
+        val remaining = totalCount - shownAlertCount
+        val candidate = if (remaining > 0) {
+            "${shownGroups.joinToString(" • ") { groupLabel(it) }} (+$remaining more)"
+        } else {
+            shownGroups.joinToString(" • ") { groupLabel(it) }
+        }
+        if (measureWidthPx(candidate) <= availableWidthPx) return candidate
+    }
+
+    // 3. Fallback when only the first warning fits on one line
+    return "${normalizedTitles.first()} (+${totalCount - 1} more)"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -178,8 +258,9 @@ fun WarningsDetailSheet(
             warnings.forEachIndexed { idx, warning ->
                 if (idx > 0) HorizontalDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val severityLabel = formatWarningSentenceStart(warning.severity.name.lowercase(locale), locale)
                     Text(
-                        text = "${warning.severity.name} • ${warning.title}",
+                        text = "$severityLabel • ${formatWarningSentenceStart(warning.title, locale)}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -519,7 +600,7 @@ private fun CompactMetricCell(
     }
 }
 
-private fun uvColor(uv: Double?): Color = when {
+internal fun uvColor(uv: Double?): Color = when {
     uv == null -> Color(0xFFB0BEC5)
     uv < 3.0 -> Color(0xFF66BB6A)   // Low - Green
     uv < 6.0 -> Color(0xFFFFD54F)   // Moderate - Yellow
