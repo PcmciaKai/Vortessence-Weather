@@ -5,6 +5,9 @@ import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.network.NetworkClient
 import com.vortessence.weather.data.science.MeteorologyMath
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Instant
@@ -14,7 +17,8 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 /**
- * Bright Sky open-source proxy for Deutscher Wetterdienst (DWD) MOSMIX/ICON data.
+ * Bright Sky open-source proxy for Deutscher Wetterdienst (DWD) MOSMIX forecasts
+ * and real SYNOP/POI station measurements (`/current_weather`).
  * Best coverage across Germany and immediate Central European border regions.
  */
 class BrightSkyDwdProvider(
@@ -29,7 +33,7 @@ class BrightSkyDwdProvider(
     override suspend fun fetchForecast(
         providerId: WeatherProviderId,
         place: WeatherPlace,
-    ): ProviderForecast {
+    ): ProviderForecast = coroutineScope {
         val zone = runCatching { ZoneId.of(place.timezoneId) }.getOrDefault(ZoneId.of("Europe/Berlin"))
         val now = Instant.now()
         // Start 3 hours in the past so barometric pressure tendency is always available even near midnight.
@@ -43,25 +47,87 @@ class BrightSkyDwdProvider(
 
         val lat = String.format(Locale.US, "%.4f", place.latitude)
         val lon = String.format(Locale.US, "%.4f", place.longitude)
-        val url = "$BASE_URL/weather?lat=$lat&lon=$lon&date=$startTimestamp&last_date=$endTimestamp&units=dwd"
+        val forecastUrl = "$BASE_URL/weather?lat=$lat&lon=$lon&date=$startTimestamp&last_date=$endTimestamp&units=dwd"
+        val currentUrl = "$BASE_URL/current_weather?lat=$lat&lon=$lon&units=dwd"
 
-        val body = networkClient.getString(url)
-        val dto = networkClient.json.decodeFromString<BrightSkyWeatherResponseDto>(body)
-        return mapResponse(dto, zone.id, now.epochSecond)
+        val forecastJob = async {
+            val body = networkClient.getString(forecastUrl)
+            networkClient.json.decodeFromString<BrightSkyWeatherResponseDto>(body)
+        }
+        // Best-effort live SYNOP observation: border areas without a nearby live station
+        // still succeed cleanly using the MOSMIX forecast hourly series.
+        val currentJob = async {
+            try {
+                val body = networkClient.getString(currentUrl)
+                networkClient.json.decodeFromString<BrightSkyCurrentWeatherResponseDto>(body)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        val dto = forecastJob.await()
+        val currentDto = currentJob.await()
+        mapResponse(dto, zone.id, now.epochSecond, currentDto = currentDto)
     }
 
     companion object {
         private const val BASE_URL = "https://api.brightsky.dev"
+        private const val MAX_OBS_AGE_SEC = 3L * 3600L
+        private const val MAX_OBS_FUTURE_SKEW_SEC = 1800L
 
         fun isSupportedLocation(place: WeatherPlace): Boolean {
             if (place.countryCode.equals("DE", ignoreCase = true)) return true
             return place.latitude in 46.5..55.5 && place.longitude in 5.0..16.0
         }
 
+        internal fun mapCurrentWeather(
+            dto: BrightSkyCurrentWeatherResponseDto?,
+            nowEpochSec: Long,
+        ): RawCurrentWeather? {
+            val rec = dto?.weather ?: return null
+            val epochSec = runCatching { OffsetDateTime.parse(rec.timestamp).toEpochSecond() }
+                .getOrNull() ?: return null
+            // Ignore stale station reports so outdated measurements never pull the ensemble.
+            if (nowEpochSec - epochSec > MAX_OBS_AGE_SEC || epochSec - nowEpochSec > MAX_OBS_FUTURE_SKEW_SEC) {
+                return null
+            }
+            val temp = rec.temperature?.takeIf(Double::isFinite) ?: return null
+            val windSpeed = rec.windSpeed10 ?: rec.windSpeed30 ?: rec.windSpeed60
+            val windGust = rec.windGustSpeed10 ?: rec.windGustSpeed30 ?: rec.windGustSpeed60
+            val windDir = rec.windDirection10 ?: rec.windDirection30 ?: rec.windDirection60
+            val precipMmPerHour = rec.precipitation60
+                ?: rec.precipitation30?.times(2.0)
+                ?: rec.precipitation10?.times(6.0)
+
+            return RawCurrentWeather(
+                epochSec = epochSec,
+                condition = mapCondition(rec.condition, rec.icon, rec.cloudCover),
+                isDay = parseIsDay(rec.icon),
+                temperatureC = temp,
+                apparentTemperatureC = MeteorologyMath.apparentTemperatureC(
+                    temperatureC = temp,
+                    relativeHumidityPercent = rec.relativeHumidity,
+                    windSpeedKmh = windSpeed,
+                ),
+                relativeHumidityPercent = rec.relativeHumidity,
+                dewPointC = rec.dewPoint,
+                windSpeedKmh = windSpeed,
+                windGustKmh = windGust,
+                windDirectionDeg = windDir,
+                surfacePressureHpa = rec.pressureMsl,
+                visibilityMeters = rec.visibility,
+                cloudCoverPercent = rec.cloudCover,
+                precipitationMm = precipMmPerHour,
+            )
+        }
+
         internal fun mapResponse(
             dto: BrightSkyWeatherResponseDto,
             timezoneId: String,
             fetchedAtEpochSec: Long,
+            currentDto: BrightSkyCurrentWeatherResponseDto? = null,
         ): ProviderForecast {
             val hourly = buildList {
                 for (record in dto.weather) {
@@ -98,13 +164,14 @@ class BrightSkyDwdProvider(
             }
 
             val daily = HourlyToDailyAggregator.aggregate(hourly, timezoneId)
+            val current = mapCurrentWeather(currentDto, fetchedAtEpochSec)
 
             return ProviderForecast(
                 providerId = WeatherProviderId.BRIGHT_SKY_DWD,
                 timezoneId = timezoneId,
                 utcOffsetSeconds = null,
                 fetchedAtEpochSec = fetchedAtEpochSec,
-                current = null,
+                current = current,
                 hourly = hourly,
                 daily = daily,
             )
@@ -154,6 +221,36 @@ class BrightSkyDwdProvider(
 @Serializable
 internal data class BrightSkyWeatherResponseDto(
     val weather: List<BrightSkyRecordDto> = emptyList(),
+)
+
+@Serializable
+internal data class BrightSkyCurrentWeatherResponseDto(
+    val weather: BrightSkyCurrentRecordDto? = null,
+)
+
+@Serializable
+internal data class BrightSkyCurrentRecordDto(
+    val timestamp: String,
+    val temperature: Double? = null,
+    @SerialName("relative_humidity") val relativeHumidity: Double? = null,
+    @SerialName("dew_point") val dewPoint: Double? = null,
+    @SerialName("precipitation_10") val precipitation10: Double? = null,
+    @SerialName("precipitation_30") val precipitation30: Double? = null,
+    @SerialName("precipitation_60") val precipitation60: Double? = null,
+    @SerialName("wind_speed_10") val windSpeed10: Double? = null,
+    @SerialName("wind_speed_30") val windSpeed30: Double? = null,
+    @SerialName("wind_speed_60") val windSpeed60: Double? = null,
+    @SerialName("wind_gust_speed_10") val windGustSpeed10: Double? = null,
+    @SerialName("wind_gust_speed_30") val windGustSpeed30: Double? = null,
+    @SerialName("wind_gust_speed_60") val windGustSpeed60: Double? = null,
+    @SerialName("wind_direction_10") val windDirection10: Double? = null,
+    @SerialName("wind_direction_30") val windDirection30: Double? = null,
+    @SerialName("wind_direction_60") val windDirection60: Double? = null,
+    @SerialName("pressure_msl") val pressureMsl: Double? = null,
+    @SerialName("cloud_cover") val cloudCover: Double? = null,
+    val visibility: Double? = null,
+    val condition: String? = null,
+    val icon: String? = null,
 )
 
 @Serializable

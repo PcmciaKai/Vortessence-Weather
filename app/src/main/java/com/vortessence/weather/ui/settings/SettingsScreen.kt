@@ -27,6 +27,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,8 +39,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vortessence.weather.R
 import com.vortessence.weather.core.model.AqiScale
+import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.PrecipitationUnit
 import com.vortessence.weather.core.model.PressureUnit
+import com.vortessence.weather.core.model.ProviderCategory
 import com.vortessence.weather.core.model.TemperatureUnit
 import com.vortessence.weather.core.model.TimeFormatPreference
 import com.vortessence.weather.core.model.UnitPreferences
@@ -57,6 +60,9 @@ fun SettingsScreen(
     settings: UserSettings,
     onToggleProvider: (WeatherProviderId, Boolean) -> Unit,
     onSetProviderWeight: (WeatherProviderId, Double) -> Unit,
+    onSetAggregationMode: (EnsembleAggregationMode) -> Unit,
+    onSetLineageBalancing: (Boolean) -> Unit,
+    onResetProviderDefaults: () -> Unit,
     onSetWarningSource: (WarningSourcePreference) -> Unit,
     onUpdateUnits: ((UnitPreferences) -> UnitPreferences) -> Unit,
     onSetReducedMotion: (Boolean) -> Unit,
@@ -64,6 +70,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val activeWeights = settings.activeProviderWeights
+    val isDefaultEnsemble = activeWeights == UserSettings.DEFAULT_PROVIDER_WEIGHTS &&
+        settings.aggregationMode == EnsembleAggregationMode.WEIGHTED_MEAN &&
+        settings.lineageBalancing
 
     Scaffold(
         topBar = {
@@ -92,56 +101,110 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Multi-Provider Ensemble & Weights (condensed single-row list with inline weight pills)
+            // 1. Multi-Provider Ensemble Method, Lineage Balancing & Grouped Weights
             item(key = "providers", contentType = "settings_providers") {
                 SettingsSectionCard(
                     title = "Weather Data Providers & Weights",
-                    subtitle = "Regional sources only run inside their coverage area. Tap a weight pill to cycle (0.5×–3×).",
-                ) {
-                    WeatherProviderId.entries.forEachIndexed { idx, provider ->
-                        if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        val enabled = activeWeights.containsKey(provider)
-                        val weight = activeWeights[provider] ?: 1.0
-                        val canDisable = (!enabled) || (activeWeights.size > 1)
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    subtitle = "Regional sources auto-filter by location. Open-Meteo models batch into one request. Tap a weight pill to cycle (0.5×–3×).",
+                    headerAction = {
+                        TextButton(
+                            onClick = onResetProviderDefaults,
+                            enabled = !isDefaultEnsemble,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = provider.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = provider.regionHint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            if (enabled && activeWeights.size > 1) {
-                                CompactWeightPill(
-                                    weight = weight,
-                                    onClick = {
-                                        onSetProviderWeight(provider, nextWeightStep(weight))
-                                    },
-                                )
-                            }
-
-                            Switch(
-                                checked = enabled,
-                                enabled = canDisable,
-                                onCheckedChange = { checked -> onToggleProvider(provider, checked) },
+                            Text("Reset defaults")
+                        }
+                    },
+                ) {
+                    UnitChipGroup(
+                        label = "Ensemble method",
+                        options = EnsembleAggregationMode.entries,
+                        selected = settings.aggregationMode,
+                        labelOf = { it.displayName },
+                        onSelect = onSetAggregationMode,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Balance shared lineages",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
                             )
+                            Text(
+                                text = "Splits vote weight across variants of the same model core (e.g. IFS + AIFS, ICON + ICON-CH).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.lineageBalancing,
+                            onCheckedChange = onSetLineageBalancing,
+                        )
+                    }
+
+                    ProviderCategory.entries.forEach { category ->
+                        val providersInCategory = WeatherProviderId.entries.filter { it.category == category }
+                        if (providersInCategory.isEmpty()) return@forEach
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = category.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+
+                        providersInCategory.forEachIndexed { idx, provider ->
+                            if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            val enabled = activeWeights.containsKey(provider)
+                            val weight = activeWeights[provider] ?: 1.0
+                            val canDisable = (!enabled) || (activeWeights.size > 1)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = provider.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = provider.regionHint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                if (enabled && activeWeights.size > 1) {
+                                    CompactWeightPill(
+                                        weight = weight,
+                                        onClick = {
+                                            onSetProviderWeight(provider, nextWeightStep(weight))
+                                        },
+                                    )
+                                }
+
+                                Switch(
+                                    checked = enabled,
+                                    enabled = canDisable,
+                                    onCheckedChange = { checked -> onToggleProvider(provider, checked) },
+                                )
+                            }
                         }
                     }
                 }
@@ -284,6 +347,7 @@ fun SettingsScreen(
 private fun SettingsSectionCard(
     title: String,
     subtitle: String? = null,
+    headerAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Card(
@@ -294,7 +358,21 @@ private fun SettingsSectionCard(
         ),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-            Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (headerAction != null) {
+                    headerAction()
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(

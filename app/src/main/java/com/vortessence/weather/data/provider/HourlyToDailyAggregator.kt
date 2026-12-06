@@ -41,7 +41,7 @@ object HourlyToDailyAggregator {
                 prev != null -> current.epochSec - prev.epochSec
                 else -> 3600L
             }
-            val hours = (rawDiffSec / 3600.0).coerceIn(1.0, 6.0)
+            val hours = (rawDiffSec / 3600.0).coerceIn(1.0, 12.0)
             stepHoursByEpoch[current.epochSec] = hours
         }
 
@@ -79,7 +79,9 @@ object HourlyToDailyAggregator {
             val precipProbs = points.mapNotNull { it.precipitationProbabilityPercent }.filter { it.isFinite() }
             val precipTotal = points.mapNotNull { pt ->
                 val mmPerHour = pt.precipitationMm?.takeIf { it.isFinite() } ?: return@mapNotNull null
-                val stepHours = stepHoursByEpoch[pt.epochSec] ?: 1.0
+                val stepHours = pt.precipitationIntervalHours?.takeIf { it.isFinite() && it > 0.0 }
+                    ?: stepHoursByEpoch[pt.epochSec]
+                    ?: 1.0
                 mmPerHour * stepHours
             }.takeIf { it.isNotEmpty() }?.sum()
 

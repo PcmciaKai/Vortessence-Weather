@@ -17,9 +17,11 @@ import com.vortessence.weather.data.warnings.NwsAlertPropertiesDto
 import com.vortessence.weather.data.warnings.NwsAlertsResponseDto
 import com.vortessence.weather.data.warnings.WarningService
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Locale
@@ -37,6 +39,13 @@ class ProviderParsingTest {
         val urlIcon = OpenMeteoProvider.buildForecastUrl(WeatherProviderId.OPEN_METEO_DWD_ICON, 52.52, 13.405)
         assertTrue(urlIcon.contains("models=icon_seamless"))
         assertTrue(urlIcon.contains("past_hours=3"))
+        assertTrue(urlIcon.contains("&current="))
+        assertTrue(urlIcon.contains("pressure_msl"))
+        assertFalse(urlIcon.contains("surface_pressure"))
+
+        val urlEcmwf = OpenMeteoProvider.buildForecastUrl(WeatherProviderId.OPEN_METEO_ECMWF, 52.52, 13.405)
+        assertTrue(urlEcmwf.contains("models=ecmwf_ifs"))
+        assertFalse(urlEcmwf.contains("ecmwf_ifs025"))
 
         val rawJson = """
             {
@@ -51,7 +60,7 @@ class ProviderParsingTest {
                 "precipitation": 0.4,
                 "weather_code": 61,
                 "cloud_cover": 95.0,
-                "surface_pressure": 1008.2,
+                "pressure_msl": 1008.2,
                 "wind_speed_10m": 18.5,
                 "wind_direction_10m": 240.0,
                 "wind_gusts_10m": 32.0
@@ -60,6 +69,7 @@ class ProviderParsingTest {
                 "time": [1764864000, 1764867600],
                 "temperature_2m": [7.4, null],
                 "dew_point_2m": [4.5, 4.1],
+                "pressure_msl": [1008.2, 1007.9],
                 "visibility": [9500.0, 8000.0],
                 "uv_index": [0.0, 0.0],
                 "precipitation_probability": [70.0, 60.0],
@@ -81,15 +91,121 @@ class ProviderParsingTest {
             }
         """.trimIndent()
 
-        val dto = json.decodeFromString<OpenMeteoResponseDto>(rawJson)
-        val forecast = OpenMeteoProvider.mapResponse(WeatherProviderId.OPEN_METEO_DWD_ICON, dto, 1_764_864_000L)
+        val root = json.parseToJsonElement(rawJson).jsonObject
+        val forecast = OpenMeteoProvider.mapResponse(WeatherProviderId.OPEN_METEO_DWD_ICON, root, 1_764_864_000L)
 
         assertEquals(1, forecast.hourly.size) // null temperature entry safely skipped
         assertEquals(4.5, forecast.current!!.dewPointC!!, 0.001) // inherited from matching hour
         assertEquals(9500.0, forecast.current.visibilityMeters!!, 0.001)
+        assertEquals(1008.2, forecast.current.surfacePressureHpa!!, 0.001)
+        assertEquals(1008.2, forecast.hourly.single().surfacePressureHpa!!, 0.001)
         assertEquals(WeatherCondition.SLIGHT_RAIN, forecast.current.condition)
         assertEquals(1, forecast.daily.size)
         assertEquals(28200L, forecast.daily.single().daylightDurationSec)
+    }
+
+    @Test
+    fun openMeteoBatchesMultipleModelsOmitsCurrentAndHandlesOmittedRegional() {
+        val batchUrl = OpenMeteoProvider.buildBatchForecastUrl(
+            listOf(
+                WeatherProviderId.OPEN_METEO_ECMWF,
+                WeatherProviderId.OPEN_METEO_DWD_ICON,
+                WeatherProviderId.OPEN_METEO_AUTO,
+            ),
+            52.52,
+            13.405,
+        )
+        assertTrue(batchUrl.contains("models=ecmwf_ifs,icon_seamless,best_match"))
+        assertFalse(batchUrl.contains("&current="))
+
+        // Multi-model response where regional meteoswiss is omitted and knmi is all-null,
+        // and an unsuffixed `current` block (Open-Meteo quirk) must NOT be cloned onto batch models.
+        val multiJson = """
+            {
+              "timezone": "Europe/Berlin",
+              "utc_offset_seconds": 3600,
+              "current": {
+                "time": 1764864000,
+                "temperature_2m": 99.0,
+                "weather_code": 0
+              },
+              "hourly": {
+                "time": [1764864000],
+                "is_day": [1],
+                "temperature_2m_ecmwf_ifs": [8.0],
+                "pressure_msl_ecmwf_ifs": [1012.5],
+                "weather_code_ecmwf_ifs": [3],
+                "temperature_2m_icon_seamless": [6.5],
+                "pressure_msl_icon_seamless": [1013.0],
+                "weather_code_icon_seamless": [61],
+                "temperature_2m_knmi_harmonie_arome_europe": [null]
+              },
+              "daily": {
+                "time": [1764802800],
+                "sunrise": [1764831600],
+                "sunset": [1764859800],
+                "temperature_2m_min_ecmwf_ifs": [2.0],
+                "temperature_2m_max_ecmwf_ifs": [10.0],
+                "weather_code_ecmwf_ifs": [3],
+                "temperature_2m_min_icon_seamless": [1.5],
+                "temperature_2m_max_icon_seamless": [9.0],
+                "weather_code_icon_seamless": [61]
+              }
+            }
+        """.trimIndent()
+
+        val forecasts = OpenMeteoProvider.mapBatchResponse(
+            requestedProviders = listOf(
+                WeatherProviderId.OPEN_METEO_ECMWF,
+                WeatherProviderId.OPEN_METEO_DWD_ICON,
+                WeatherProviderId.OPEN_METEO_METEOSWISS,
+                WeatherProviderId.OPEN_METEO_KNMI_HARMONIE,
+            ),
+            root = json.parseToJsonElement(multiJson).jsonObject,
+            fetchedAtEpochSec = 1_764_864_000L,
+        )
+        assertEquals(
+            listOf(WeatherProviderId.OPEN_METEO_ECMWF, WeatherProviderId.OPEN_METEO_DWD_ICON),
+            forecasts.map { it.providerId },
+        )
+        assertNull(forecasts[0].current)
+        assertNull(forecasts[1].current)
+        assertEquals(8.0, forecasts[0].hourly.single().temperatureC, 0.001)
+        assertEquals(6.5, forecasts[1].hourly.single().temperatureC, 0.001)
+        assertEquals(1764831600L, forecasts[0].daily.single().sunriseEpochSec)
+
+        // When only 1 global model survives in a mixed global+regional batch, Open-Meteo returns bare keys.
+        val bareFallbackJson = """
+            {
+              "timezone": "Europe/Berlin",
+              "hourly": {
+                "time": [1764864000],
+                "temperature_2m": [11.2],
+                "weather_code": [2]
+              }
+            }
+        """.trimIndent()
+        val bareForecasts = OpenMeteoProvider.mapBatchResponse(
+            requestedProviders = listOf(
+                WeatherProviderId.OPEN_METEO_ECMWF,
+                WeatherProviderId.OPEN_METEO_METEOSWISS,
+            ),
+            root = json.parseToJsonElement(bareFallbackJson).jsonObject,
+            fetchedAtEpochSec = 1_764_864_000L,
+        )
+        assertEquals(listOf(WeatherProviderId.OPEN_METEO_ECMWF), bareForecasts.map { it.providerId })
+        assertEquals(11.2, bareForecasts.single().hourly.single().temperatureC, 0.001)
+
+        // Regional coverage checks
+        val zurich = WeatherPlace("ch", "Zurich", null, "Switzerland", "CH", 47.3769, 8.5417, "Europe/Zurich")
+        val berlin = WeatherPlace("de", "Berlin", null, "Germany", "DE", 52.52, 13.405, "Europe/Berlin")
+        val tokyo = WeatherPlace("jp", "Tokyo", null, "Japan", "JP", 35.676, 139.65, "Asia/Tokyo")
+        assertTrue(OpenMeteoProvider.isSupportedLocation(WeatherProviderId.OPEN_METEO_METEOSWISS, zurich))
+        assertFalse(OpenMeteoProvider.isSupportedLocation(WeatherProviderId.OPEN_METEO_METEOSWISS, berlin))
+        assertTrue(OpenMeteoProvider.isSupportedLocation(WeatherProviderId.OPEN_METEO_KNMI_HARMONIE, berlin))
+        assertFalse(OpenMeteoProvider.isSupportedLocation(WeatherProviderId.OPEN_METEO_KNMI_HARMONIE, tokyo))
+        assertTrue(OpenMeteoProvider.isSupportedLocation(WeatherProviderId.OPEN_METEO_JMA, tokyo))
+        assertFalse(OpenMeteoProvider.isSupportedLocation(WeatherProviderId.OPEN_METEO_JMA, berlin))
     }
 
     @Test
@@ -331,5 +447,211 @@ class ProviderParsingTest {
         )
         val kept = HourlyToDailyAggregator.aggregate(fullDay + completeTail, "Europe/Berlin")
         assertEquals(listOf("2026-12-15", "2026-12-16"), kept.map { it.localDateIso })
+    }
+
+    @Test
+    fun brightSkyMapsLiveCurrentWeatherWithWindowFallbacksAndStalenessGuard() {
+        val now = java.time.Instant.parse("2026-12-06T12:20:00Z").epochSecond
+
+        val live30 = BrightSkyCurrentWeatherResponseDto(
+            weather = BrightSkyCurrentRecordDto(
+                timestamp = "2026-12-06T12:10:00+00:00",
+                temperature = 5.2,
+                relativeHumidity = 86.0,
+                dewPoint = 3.0,
+                precipitation10 = 0.2,
+                precipitation30 = 0.9,
+                precipitation60 = null, // falls back to 30m * 2 = 1.8 mm/h
+                windSpeed10 = null,
+                windSpeed30 = 19.5,
+                windSpeed60 = 17.0,
+                windGustSpeed10 = null,
+                windGustSpeed30 = null,
+                windGustSpeed60 = 31.0,
+                windDirection10 = 225.0,
+                pressureMsl = 1004.5,
+                cloudCover = 90.0,
+                visibility = 7200.0,
+                condition = "rain",
+                icon = "rain",
+            ),
+        )
+        val mapped = BrightSkyDwdProvider.mapCurrentWeather(live30, now)
+        assertNotNull(mapped)
+        assertEquals(5.2, mapped!!.temperatureC, 0.001)
+        assertEquals(1.8, mapped.precipitationMm!!, 0.001)
+        assertEquals(19.5, mapped.windSpeedKmh!!, 0.001)
+        assertEquals(31.0, mapped.windGustKmh!!, 0.001)
+        assertEquals(225.0, mapped.windDirectionDeg!!, 0.001)
+        assertEquals(1004.5, mapped.surfacePressureHpa!!, 0.001)
+
+        // 10-minute precipitation fallback scales by 6
+        val live10 = BrightSkyCurrentWeatherResponseDto(
+            weather = BrightSkyCurrentRecordDto(
+                timestamp = "2026-12-06T12:10:00+00:00",
+                temperature = 4.0,
+                precipitation10 = 0.5,
+            ),
+        )
+        assertEquals(3.0, BrightSkyDwdProvider.mapCurrentWeather(live10, now)!!.precipitationMm!!, 0.001)
+
+        // Stale (>3h old) and future (>30m ahead) observations are rejected
+        val stale = BrightSkyCurrentWeatherResponseDto(
+            weather = BrightSkyCurrentRecordDto(
+                timestamp = "2026-12-06T09:00:00+00:00",
+                temperature = 1.0,
+            ),
+        )
+        val future = BrightSkyCurrentWeatherResponseDto(
+            weather = BrightSkyCurrentRecordDto(
+                timestamp = "2026-12-06T13:00:00+00:00",
+                temperature = 9.0,
+            ),
+        )
+        assertNull(BrightSkyDwdProvider.mapCurrentWeather(stale, now))
+        assertNull(BrightSkyDwdProvider.mapCurrentWeather(future, now))
+    }
+
+    @Test
+    fun smhiMapsSnow1gUnitsSentinelsBackwardIntervalsAndCoverage() {
+        val url = SmhiProvider.buildForecastUrl(latitude = 59.3293, longitude = 18.0686)
+        assertTrue(url.contains("snow1g/version/1"))
+        assertTrue(url.contains("/lon/18.0686/lat/59.3293/data.json"))
+
+        val stockholm = WeatherPlace("se", "Stockholm", null, "Sweden", "SE", 59.3293, 18.0686, "Europe/Stockholm")
+        val svalbard = WeatherPlace("sj", "Longyearbyen", null, "Norway", "NO", 78.2232, 15.6267, "Arctic/Longyearbyen")
+        val tokyo = WeatherPlace("jp", "Tokyo", null, "Japan", "JP", 35.676, 139.65, "Asia/Tokyo")
+        assertTrue(SmhiProvider.isSupportedLocation(stockholm))
+        assertFalse(SmhiProvider.isSupportedLocation(svalbard))
+        assertFalse(SmhiProvider.isSupportedLocation(tokyo))
+
+        // Transition across 1h -> 3h -> 6h -> 12h backward intervals on one calendar day;
+        // exact total precipitation must be 2.0 + 3.0 + 6.0 + 12.0 = 23.0 mm (no forward-step inflation).
+        val rawJson = """
+            {
+              "timeSeries": [
+                {
+                  "time": "2026-12-06T01:00:00Z",
+                  "intervalParametersStartTime": "2026-12-06T00:00:00Z",
+                  "data": {
+                    "air_temperature": 2.0,
+                    "wind_speed": 10.0,
+                    "wind_speed_of_gust": 9999.0,
+                    "relative_humidity": 80.0,
+                    "air_pressure_at_mean_sea_level": 1011.4,
+                    "visibility_in_air": 12.5,
+                    "cloud_area_fraction": 6.0,
+                    "precipitation_amount_mean": 2.0,
+                    "probability_of_precipitation": 75.0,
+                    "symbol_code": 18.0
+                  }
+                },
+                {
+                  "time": "2026-12-06T04:00:00Z",
+                  "intervalParametersStartTime": "2026-12-06T01:00:00Z",
+                  "data": {
+                    "air_temperature": 3.0,
+                    "precipitation_amount_mean": 3.0,
+                    "symbol_code": 11.0
+                  }
+                },
+                {
+                  "time": "2026-12-06T10:00:00Z",
+                  "intervalParametersStartTime": "2026-12-06T04:00:00Z",
+                  "data": {
+                    "air_temperature": 4.0,
+                    "precipitation_amount_mean": 6.0,
+                    "symbol_code": 12.0
+                  }
+                },
+                {
+                  "time": "2026-12-06T22:00:00Z",
+                  "intervalParametersStartTime": "2026-12-06T10:00:00Z",
+                  "data": {
+                    "air_temperature": 1.0,
+                    "precipitation_amount_mean": 12.0,
+                    "symbol_code": 26.0
+                  }
+                },
+                {
+                  "time": "2026-12-06T23:00:00Z",
+                  "data": {
+                    "air_temperature": 9999.0
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val dto = json.decodeFromString<SmhiSnow1gResponseDto>(rawJson)
+        val forecast = SmhiProvider.mapResponse(dto, "UTC", 1_796_515_200L)
+
+        assertEquals(4, forecast.hourly.size) // 9999 sentinel temp skipped
+        val first = forecast.hourly[0]
+        assertEquals(36.0, first.windSpeedKmh!!, 0.001) // 10 m/s -> 36 km/h
+        assertNull(first.windGustKmh) // 9999 sentinel filtered
+        assertEquals(12500.0, first.visibilityMeters!!, 0.001) // 12.5 km -> 12500 m
+        assertEquals(75.0, first.cloudCoverPercent!!, 0.001) // 6 oktas -> 75%
+        assertEquals(2.0, first.precipitationMm!!, 0.001) // 2.0 / 1h
+        assertEquals(1.0, forecast.hourly[1].precipitationMm!!, 0.001) // 3.0 / 3h
+        assertEquals(1.0, forecast.hourly[2].precipitationMm!!, 0.001) // 6.0 / 6h
+        assertEquals(1.0, forecast.hourly[3].precipitationMm!!, 0.001) // 12.0 / 12h
+        assertEquals(WeatherCondition.SLIGHT_RAIN, first.condition)
+        assertEquals(WeatherCondition.THUNDERSTORM, forecast.hourly[1].condition)
+        assertEquals(WeatherCondition.FREEZING_RAIN, forecast.hourly[2].condition)
+        assertEquals(WeatherCondition.MODERATE_SNOW, forecast.hourly[3].condition)
+        assertEquals(23.0, forecast.daily.single().precipitationSumMm!!, 0.001)
+    }
+
+    @Test
+    fun metNorwayScopesToNordicArcticMapsApparentTempAndPreserves1hTransition() {
+        val oslo = WeatherPlace("no", "Oslo", null, "Norway", "NO", 59.9139, 10.7522, "Europe/Oslo")
+        val svalbard = WeatherPlace("sj", "Longyearbyen", null, "Svalbard", "SJ", 78.2232, 15.6267, "Arctic/Longyearbyen")
+        val berlin = WeatherPlace("de", "Berlin", null, "Germany", "DE", 52.52, 13.405, "Europe/Berlin")
+        val tokyo = WeatherPlace("jp", "Tokyo", null, "Japan", "JP", 35.676, 139.65, "Asia/Tokyo")
+        assertTrue(MetNorwayProvider.isNordicOrArctic(oslo))
+        assertTrue(MetNorwayProvider.isNordicOrArctic(svalbard))
+        assertFalse(MetNorwayProvider.isNordicOrArctic(berlin))
+        assertFalse(MetNorwayProvider.isNordicOrArctic(tokyo))
+
+        val rawJson = """
+            {
+              "properties": {
+                "timeseries": [
+                  {
+                    "time": "2026-12-06T00:00:00Z",
+                    "data": {
+                      "instant": {
+                        "details": {
+                          "air_temperature": 5.0,
+                          "apparent_air_temperature": 1.3
+                        }
+                      },
+                      "next_1_hours": {
+                        "summary": { "symbol_code": "lightrain_night" },
+                        "details": { "precipitation_amount": 1.5 }
+                      }
+                    }
+                  },
+                  {
+                    "time": "2026-12-06T06:00:00Z",
+                    "data": {
+                      "instant": { "details": { "air_temperature": 6.0 } },
+                      "next_6_hours": {
+                        "summary": { "symbol_code": "rain_day" },
+                        "details": { "precipitation_amount": 6.0 }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val dto = json.decodeFromString<MetNorwayResponseDto>(rawJson)
+        val forecast = MetNorwayProvider.mapResponse(dto, "UTC", 1_796_515_200L)
+        assertEquals(1.3, forecast.hourly[0].apparentTemperatureC!!, 0.001)
+        // 1.5 mm from 1h interval (not inflated by 6h gap!) + 6.0 mm from 6h interval = 7.5 mm
+        assertEquals(7.5, forecast.daily.single().precipitationSumMm!!, 0.001)
     }
 }

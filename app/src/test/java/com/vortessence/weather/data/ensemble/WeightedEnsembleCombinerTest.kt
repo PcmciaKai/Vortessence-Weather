@@ -1,5 +1,6 @@
 package com.vortessence.weather.data.ensemble
 
+import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.PressureTrend
 import com.vortessence.weather.core.model.WeatherCondition
 import com.vortessence.weather.core.model.WeatherPlace
@@ -238,5 +239,262 @@ class WeightedEnsembleCombinerTest {
         assertEquals(WeightedEnsembleCombiner.MAX_DAILY_FORECAST_DAYS, snapshot.daily.size)
         assertEquals("2026-12-06", snapshot.daily.first().localDateIso)
         assertEquals("2026-12-15", snapshot.daily.last().localDateIso)
+    }
+
+    @Test
+    fun lineageBalancingSplitsSharedModelFamiliesPerVariable() {
+        val baseHour = 1_764_864_000L
+        fun singleCurrent(
+            provider: WeatherProviderId,
+            tempC: Double,
+            windKmh: Double? = null,
+        ) = ProviderForecast(
+            providerId = provider,
+            timezoneId = "UTC",
+            utcOffsetSeconds = 0,
+            fetchedAtEpochSec = baseHour,
+            current = RawCurrentWeather(
+                epochSec = baseHour,
+                condition = WeatherCondition.CLEAR,
+                isDay = true,
+                temperatureC = tempC,
+                windSpeedKmh = windKmh,
+            ),
+            hourly = emptyList(),
+            daily = emptyList(),
+        )
+
+        val forecasts = listOf(
+            singleCurrent(WeatherProviderId.OPEN_METEO_ECMWF, tempC = 10.0, windKmh = 10.0),
+            singleCurrent(WeatherProviderId.OPEN_METEO_ECMWF_AIFS, tempC = 10.0, windKmh = null),
+            singleCurrent(WeatherProviderId.OPEN_METEO_GFS, tempC = 20.0, windKmh = 20.0),
+        )
+        val equalWeights = mapOf(
+            WeatherProviderId.OPEN_METEO_ECMWF to 1.0,
+            WeatherProviderId.OPEN_METEO_ECMWF_AIFS to 1.0,
+            WeatherProviderId.OPEN_METEO_GFS to 1.0,
+        )
+
+        // Balanced: ECMWF (0.5) + AIFS (0.5) = 1.0 vs GFS (1.0) -> 15.0°C
+        val balanced = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = forecasts,
+            weights = equalWeights,
+            nowEpochSec = baseHour,
+            lineageBalancing = true,
+        )
+        assertEquals(15.0, balanced.current.temperatureC.weightedMean, 0.001)
+        // Missing wind on AIFS means ECMWF stays at full 1.0 vs GFS 1.0 -> 15.0 km/h
+        assertEquals(15.0, balanced.current.windSpeedKmh!!.weightedMean, 0.001)
+
+        // Unbalanced: (10 + 10 + 20) / 3 = 13.333°C
+        val unbalanced = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = forecasts,
+            weights = equalWeights,
+            nowEpochSec = baseHour,
+            lineageBalancing = false,
+        )
+        assertEquals(40.0 / 3.0, unbalanced.current.temperatureC.weightedMean, 0.001)
+
+        // Custom unequal weights within shared family preserve intra-family ratio (3:1) while dividing by 2
+        val eff = WeightedEnsembleCombiner.effectiveWeightsFor(
+            providers = listOf(
+                WeatherProviderId.OPEN_METEO_ECMWF,
+                WeatherProviderId.OPEN_METEO_ECMWF_AIFS,
+                WeatherProviderId.OPEN_METEO_GFS,
+            ),
+            userWeights = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 3.0,
+                WeatherProviderId.OPEN_METEO_ECMWF_AIFS to 1.0,
+                WeatherProviderId.OPEN_METEO_GFS to 1.0,
+            ),
+            lineageBalancing = true,
+        )
+        assertEquals(1.5, eff[WeatherProviderId.OPEN_METEO_ECMWF]!!, 0.001)
+        assertEquals(0.5, eff[WeatherProviderId.OPEN_METEO_ECMWF_AIFS]!!, 0.001)
+        assertEquals(1.0, eff[WeatherProviderId.OPEN_METEO_GFS]!!, 0.001)
+
+        // Outside Nordics (Berlin), MET_NORWAY shares ECMWF lineage
+        val metNoOutside = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                singleCurrent(WeatherProviderId.OPEN_METEO_ECMWF, 10.0),
+                singleCurrent(WeatherProviderId.MET_NORWAY, 10.0),
+                singleCurrent(WeatherProviderId.OPEN_METEO_GFS, 20.0),
+            ),
+            weights = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 1.0,
+                WeatherProviderId.MET_NORWAY to 1.0,
+                WeatherProviderId.OPEN_METEO_GFS to 1.0,
+            ),
+            nowEpochSec = baseHour,
+            lineageBalancing = true,
+        )
+        assertEquals(15.0, metNoOutside.current.temperatureC.weightedMean, 0.001)
+
+        // Inside Nordics (Oslo), MET_NORWAY is HARMONIE (distinct from ECMWF) -> (10+10+20)/3
+        val oslo = WeatherPlace("no", "Oslo", null, "Norway", "NO", 59.9139, 10.7522, "Europe/Oslo")
+        val metNoNordic = WeightedEnsembleCombiner.combine(
+            place = oslo,
+            forecasts = listOf(
+                singleCurrent(WeatherProviderId.OPEN_METEO_ECMWF, 10.0),
+                singleCurrent(WeatherProviderId.MET_NORWAY, 10.0),
+                singleCurrent(WeatherProviderId.OPEN_METEO_GFS, 20.0),
+            ),
+            weights = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 1.0,
+                WeatherProviderId.MET_NORWAY to 1.0,
+                WeatherProviderId.OPEN_METEO_GFS to 1.0,
+            ),
+            nowEpochSec = baseHour,
+            lineageBalancing = true,
+        )
+        assertEquals(40.0 / 3.0, metNoNordic.current.temperatureC.weightedMean, 0.001)
+    }
+
+    @Test
+    fun weightedMedianRejectsExtremeOutlierAndAveragesExactTie() {
+        val baseHour = 1_764_864_000L
+        fun currentForecast(pid: WeatherProviderId, tempC: Double) = ProviderForecast(
+            providerId = pid,
+            timezoneId = "UTC",
+            utcOffsetSeconds = 0,
+            fetchedAtEpochSec = baseHour,
+            current = RawCurrentWeather(baseHour, WeatherCondition.CLEAR, true, tempC),
+            hourly = emptyList(),
+            daily = emptyList(),
+        )
+
+        val snapshot = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                currentForecast(WeatherProviderId.OPEN_METEO_ECMWF, 10.0),
+                currentForecast(WeatherProviderId.OPEN_METEO_GFS, 12.0),
+                currentForecast(WeatherProviderId.OPEN_METEO_UKMO, 40.0),
+            ),
+            weights = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 1.0,
+                WeatherProviderId.OPEN_METEO_GFS to 1.0,
+                WeatherProviderId.OPEN_METEO_UKMO to 1.0,
+            ),
+            nowEpochSec = baseHour,
+            aggregationMode = EnsembleAggregationMode.WEIGHTED_MEDIAN,
+        )
+        assertEquals(12.0, snapshot.current.temperatureC.weightedMean, 0.001)
+
+        // Exact cumulative half-weight tie: [10 (w=2), 20 (w=1), 30 (w=1)] -> (10 + 20) / 2 = 15.0
+        val exactTie = WeightedEnsembleCombiner.computeWeightedMedian(
+            values = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 10.0,
+                WeatherProviderId.OPEN_METEO_GFS to 20.0,
+                WeatherProviderId.OPEN_METEO_UKMO to 30.0,
+            ),
+            weights = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 2.0,
+                WeatherProviderId.OPEN_METEO_GFS to 1.0,
+                WeatherProviderId.OPEN_METEO_UKMO to 1.0,
+            ),
+        )
+        assertEquals(15.0, exactTie, 0.001)
+    }
+
+    @Test
+    fun hierarchicalConditionVotingPreventsSplitRainVoteAndMapsSkyCloudCover() {
+        val baseHour = 1_764_864_000L
+        fun condForecast(
+            pid: WeatherProviderId,
+            cond: WeatherCondition,
+            cloudPercent: Double? = null,
+        ) = ProviderForecast(
+            providerId = pid,
+            timezoneId = "UTC",
+            utcOffsetSeconds = 0,
+            fetchedAtEpochSec = baseHour,
+            current = RawCurrentWeather(
+                epochSec = baseHour,
+                condition = cond,
+                isDay = true,
+                temperatureC = 10.0,
+                cloudCoverPercent = cloudPercent,
+            ),
+            hourly = emptyList(),
+            daily = emptyList(),
+        )
+
+        // 3 distinct liquid-rain labels (total weight 3) must beat 2 OVERCAST votes (total weight 2)
+        val rainBeatsOvercast = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                condForecast(WeatherProviderId.OPEN_METEO_ECMWF, WeatherCondition.OVERCAST),
+                condForecast(WeatherProviderId.OPEN_METEO_UKMO, WeatherCondition.OVERCAST),
+                condForecast(WeatherProviderId.OPEN_METEO_DWD_ICON, WeatherCondition.SLIGHT_RAIN),
+                condForecast(WeatherProviderId.OPEN_METEO_GFS, WeatherCondition.MODERATE_RAIN),
+                condForecast(WeatherProviderId.OPEN_METEO_GEM, WeatherCondition.RAIN_SHOWERS),
+            ),
+            weights = emptyMap(),
+            nowEpochSec = baseHour,
+        )
+        assertTrue(rainBeatsOvercast.current.condition.isPrecipitation)
+
+        // SKY branch maps consensus cloud cover smoothly (<20 CLEAR, <45 MAINLY_CLEAR, <85 PARTLY_CLOUDY, >=85 OVERCAST)
+        val clearSky = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                condForecast(WeatherProviderId.OPEN_METEO_ECMWF, WeatherCondition.OVERCAST, cloudPercent = 10.0),
+                condForecast(WeatherProviderId.OPEN_METEO_GFS, WeatherCondition.OVERCAST, cloudPercent = 20.0),
+            ),
+            weights = emptyMap(),
+            nowEpochSec = baseHour,
+        )
+        assertEquals(WeatherCondition.CLEAR, clearSky.current.condition)
+
+        val partlyCloudy = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                condForecast(WeatherProviderId.OPEN_METEO_ECMWF, WeatherCondition.OVERCAST, cloudPercent = 60.0),
+                condForecast(WeatherProviderId.OPEN_METEO_GFS, WeatherCondition.CLEAR, cloudPercent = 70.0),
+            ),
+            weights = emptyMap(),
+            nowEpochSec = baseHour,
+        )
+        assertEquals(WeatherCondition.PARTLY_CLOUDY, partlyCloudy.current.condition)
+
+        // Without cloud cover, SKY branch falls back to leaf vote
+        val noCloudFallback = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                condForecast(WeatherProviderId.OPEN_METEO_ECMWF, WeatherCondition.MAINLY_CLEAR),
+                condForecast(WeatherProviderId.OPEN_METEO_GFS, WeatherCondition.MAINLY_CLEAR),
+                condForecast(WeatherProviderId.OPEN_METEO_UKMO, WeatherCondition.OVERCAST),
+            ),
+            weights = emptyMap(),
+            nowEpochSec = baseHour,
+        )
+        assertEquals(WeatherCondition.MAINLY_CLEAR, noCloudFallback.current.condition)
+
+        // FOG ties with SKY -> FOG wins by tiePriority
+        val fogTie = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                condForecast(WeatherProviderId.OPEN_METEO_ECMWF, WeatherCondition.CLEAR, cloudPercent = 10.0),
+                condForecast(WeatherProviderId.OPEN_METEO_GFS, WeatherCondition.FOG, cloudPercent = 10.0),
+            ),
+            weights = emptyMap(),
+            nowEpochSec = baseHour,
+        )
+        assertEquals(WeatherCondition.FOG, fogTie.current.condition)
+
+        // Group tie-breaker in precipitation branch: FREEZING > FROZEN > LIQUID
+        val freezingTie = WeightedEnsembleCombiner.combine(
+            place = berlin,
+            forecasts = listOf(
+                condForecast(WeatherProviderId.OPEN_METEO_ECMWF, WeatherCondition.MODERATE_SNOW),
+                condForecast(WeatherProviderId.OPEN_METEO_GFS, WeatherCondition.FREEZING_RAIN),
+            ),
+            weights = emptyMap(),
+            nowEpochSec = baseHour,
+        )
+        assertEquals(WeatherCondition.FREEZING_RAIN, freezingTie.current.condition)
     }
 }

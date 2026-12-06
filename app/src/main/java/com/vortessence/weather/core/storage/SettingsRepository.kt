@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.LocationMode
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.UserSettings
@@ -55,6 +56,22 @@ class SettingsRepository(
 
     suspend fun setProviderWeights(weights: Map<WeatherProviderId, Double>) = update {
         it.copy(providerWeights = weights)
+    }
+
+    suspend fun setAggregationMode(mode: EnsembleAggregationMode) = update {
+        it.copy(aggregationMode = mode)
+    }
+
+    suspend fun setLineageBalancing(enabled: Boolean) = update {
+        it.copy(lineageBalancing = enabled)
+    }
+
+    suspend fun resetProviderDefaults() = update {
+        it.copy(
+            providerWeights = UserSettings.DEFAULT_PROVIDER_WEIGHTS,
+            aggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
+            lineageBalancing = true,
+        )
     }
 
     suspend fun setWarningSource(source: WarningSourcePreference) = update {

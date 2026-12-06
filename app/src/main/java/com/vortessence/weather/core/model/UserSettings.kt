@@ -62,10 +62,18 @@ data class UnitPreferences(
 )
 
 @Serializable
+enum class EnsembleAggregationMode(val displayName: String) {
+    WEIGHTED_MEAN("Weighted mean"),
+    WEIGHTED_MEDIAN("Weighted median"),
+}
+
+@Serializable
 data class UserSettings(
     val locationMode: LocationMode = LocationMode.FIXED_PLACE,
     val fixedPlaceId: String? = null,
     val providerWeights: Map<WeatherProviderId, Double> = DEFAULT_PROVIDER_WEIGHTS,
+    val aggregationMode: EnsembleAggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
+    val lineageBalancing: Boolean = true,
     val warningSource: WarningSourcePreference = WarningSourcePreference.AUTO,
     val units: UnitPreferences = UnitPreferences(),
     val reducedMotion: Boolean = false,
@@ -77,20 +85,30 @@ data class UserSettings(
 
     companion object {
         /**
-         * Independent open forecast models enabled by default.
-         * Regional providers (Bright Sky DWD, NOAA/NWS) are automatically filtered by
-         * geographic coverage in [com.vortessence.weather.data.WeatherRepository], and
-         * [WeatherProviderId.OPEN_METEO_AUTO] is left off by default so it does not
-         * double-count the explicit models above.
+         * Recommended multi-lineage ensemble enabled by default.
+         * - Core global backbone: ECMWF IFS HRES (9 km), UKMO, DWD ICON, NOAA GFS, Canada GEM,
+         *   and Météo-France (4 d) plus ECMWF AIFS (AI, shares ECMWF lineage when balanced).
+         * - Regional / national sources (Bright Sky DWD with live SYNOP obs, MeteoSwiss ICON-CH,
+         *   KNMI HARMONIE, MET Norway MEPS, SMHI SNOW1g, NOAA/NWS, JMA MSM) auto-filter by
+         *   geographic coverage in [com.vortessence.weather.data.WeatherRepository].
+         * - [WeatherProviderId.OPEN_METEO_AUTO] is left off by default so it does not
+         *   double-count the explicit models above.
          */
         val DEFAULT_PROVIDER_WEIGHTS: Map<WeatherProviderId, Double> = linkedMapOf(
-            WeatherProviderId.OPEN_METEO_DWD_ICON to 1.0,
             WeatherProviderId.OPEN_METEO_ECMWF to 1.0,
+            WeatherProviderId.OPEN_METEO_UKMO to 1.0,
+            WeatherProviderId.OPEN_METEO_DWD_ICON to 1.0,
             WeatherProviderId.OPEN_METEO_GFS to 1.0,
+            WeatherProviderId.OPEN_METEO_GEM to 1.0,
             WeatherProviderId.OPEN_METEO_METEOFRANCE to 1.0,
+            WeatherProviderId.OPEN_METEO_ECMWF_AIFS to 1.0,
             WeatherProviderId.BRIGHT_SKY_DWD to 1.0,
+            WeatherProviderId.OPEN_METEO_METEOSWISS to 1.0,
+            WeatherProviderId.OPEN_METEO_KNMI_HARMONIE to 1.0,
             WeatherProviderId.MET_NORWAY to 1.0,
+            WeatherProviderId.SMHI to 1.0,
             WeatherProviderId.NOAA_NWS to 1.0,
+            WeatherProviderId.OPEN_METEO_JMA to 1.0,
         )
     }
 }

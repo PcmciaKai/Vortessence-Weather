@@ -4,6 +4,11 @@ import com.vortessence.weather.core.model.WeatherCondition
 import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherProviderId
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
 data class RawCurrentWeather(
     val epochSec: Long,
     val condition: WeatherCondition,
@@ -15,6 +20,7 @@ data class RawCurrentWeather(
     val windSpeedKmh: Double? = null,
     val windGustKmh: Double? = null,
     val windDirectionDeg: Double? = null,
+    /** Mean sea-level atmospheric pressure (hPa). Named `surfacePressureHpa` for snapshot compatibility. */
     val surfacePressureHpa: Double? = null,
     val visibilityMeters: Double? = null,
     val uvIndex: Double? = null,
@@ -30,11 +36,18 @@ data class RawHourlyPoint(
     val apparentTemperatureC: Double? = null,
     val precipitationProbabilityPercent: Double? = null,
     val precipitationMm: Double? = null,
+    /**
+     * Exact non-overlapping accumulation window (hours) corresponding to [precipitationMm] when
+     * reported explicitly by the provider (e.g., SMHI backward `[intervalParametersStartTime, time]`
+     * or MET Norway `next_1_hours`). Prevents transition-hour inflation during daily summation.
+     */
+    val precipitationIntervalHours: Double? = null,
     val rainMm: Double? = null,
     val snowCm: Double? = null,
     val windSpeedKmh: Double? = null,
     val windGustKmh: Double? = null,
     val windDirectionDeg: Double? = null,
+    /** Mean sea-level atmospheric pressure (hPa). Named `surfacePressureHpa` for snapshot compatibility. */
     val surfacePressureHpa: Double? = null,
     val relativeHumidityPercent: Double? = null,
     val dewPointC: Double? = null,
@@ -72,6 +85,15 @@ data class ProviderForecast(
     val daily: List<RawDailyPoint>,
 )
 
+/**
+ * Result of fetching one or more logical [WeatherProviderId] entries from a [WeatherProvider].
+ * [failedCount] counts genuine network/HTTP/parse errors (not clean out-of-coverage omissions).
+ */
+data class ProviderBatchResult(
+    val forecasts: List<ProviderForecast>,
+    val failedCount: Int = 0,
+)
+
 interface WeatherProvider {
     val supportedProviders: Set<WeatherProviderId>
 
@@ -81,4 +103,32 @@ interface WeatherProvider {
         providerId: WeatherProviderId,
         place: WeatherPlace,
     ): ProviderForecast
+
+    /**
+     * Fetches multiple [providerIds] supported by this implementation. Multi-model backends
+     * such as [OpenMeteoProvider] override this to batch models into a single HTTPS request.
+     */
+    suspend fun fetchForecasts(
+        providerIds: List<WeatherProviderId>,
+        place: WeatherPlace,
+    ): ProviderBatchResult = coroutineScope {
+        var failures = 0
+        val results = providerIds.map { id ->
+            async {
+                try {
+                    fetchForecast(id, place)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }.awaitAll()
+        val forecasts = buildList {
+            for (item in results) {
+                if (item != null) add(item) else failures++
+            }
+        }
+        ProviderBatchResult(forecasts = forecasts, failedCount = failures)
+    }
 }

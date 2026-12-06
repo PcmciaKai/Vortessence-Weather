@@ -10,11 +10,22 @@ import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.util.Locale
 
+/**
+ * MET Norway Locationforecast 2.0 client (CC BY 4.0 / NLOD 2.0).
+ *
+ * Scoped to its Nordic / Baltic / Arctic domain where MET Norway runs heavily post-processed
+ * MEPS (1 km) and AROME-Arctic (2.5 km) HARMONIE-AROME forecasts plus ECMWF ENS.
+ * Outside that region, `api.met.no` redistributes raw ECMWF IFS HRES (9 km) with only adiabatic
+ * elevation adjustment, which would double-count [WeatherProviderId.OPEN_METEO_ECMWF].
+ */
 class MetNorwayProvider(
     private val networkClient: NetworkClient,
 ) : WeatherProvider {
 
     override val supportedProviders: Set<WeatherProviderId> = setOf(WeatherProviderId.MET_NORWAY)
+
+    override fun supportsLocation(providerId: WeatherProviderId, place: WeatherPlace): Boolean =
+        isNordicOrArctic(place)
 
     override suspend fun fetchForecast(
         providerId: WeatherProviderId,
@@ -30,6 +41,15 @@ class MetNorwayProvider(
 
     companion object {
         private const val BASE_URL = "https://api.met.no/weatherapi/locationforecast/2.0/complete"
+        private val NORDIC_ARCTIC_COUNTRIES = setOf(
+            "NO", "SE", "FI", "DK", "EE", "LV", "LT", "SJ", "AX", "FO", "IS",
+        )
+
+        fun isNordicOrArctic(place: WeatherPlace): Boolean {
+            val cc = place.countryCode?.uppercase(Locale.US)
+            if (cc in NORDIC_ARCTIC_COUNTRIES) return true
+            return place.latitude in 53.5..82.0 && place.longitude in -2.0..38.0
+        }
 
         internal fun mapResponse(
             dto: MetNorwayResponseDto,
@@ -47,8 +67,10 @@ class MetNorwayProvider(
                     val next1 = entry.data.next1Hours
                     val next6 = entry.data.next6Hours
                     val symbol = next1?.summary?.symbolCode ?: next6?.summary?.symbolCode
-                    val precipAmount = next1?.details?.precipitationAmount
+                    val precip1h = next1?.details?.precipitationAmount
+                    val precipAmount = precip1h
                         ?: next6?.details?.precipitationAmount?.div(6.0)
+                    val precipIntervalHours = if (precip1h != null) 1.0 else null
                     val precipProb = next1?.details?.probabilityOfPrecipitation
                         ?: next6?.details?.probabilityOfPrecipitation
 
@@ -61,13 +83,15 @@ class MetNorwayProvider(
                             condition = mapSymbolCode(symbol),
                             isDay = parseIsDay(symbol),
                             temperatureC = temp,
-                            apparentTemperatureC = MeteorologyMath.apparentTemperatureC(
-                                temperatureC = temp,
-                                relativeHumidityPercent = instant.relativeHumidity,
-                                windSpeedKmh = windKmh,
-                            ),
+                            apparentTemperatureC = instant.apparentAirTemperature?.takeIf(Double::isFinite)
+                                ?: MeteorologyMath.apparentTemperatureC(
+                                    temperatureC = temp,
+                                    relativeHumidityPercent = instant.relativeHumidity,
+                                    windSpeedKmh = windKmh,
+                                ),
                             precipitationProbabilityPercent = precipProb,
                             precipitationMm = precipAmount,
+                            precipitationIntervalHours = precipIntervalHours,
                             windSpeedKmh = windKmh,
                             windGustKmh = gustKmh,
                             windDirectionDeg = instant.windFromDirection,
@@ -164,6 +188,7 @@ internal data class MetNorwayInstantDto(
 internal data class MetNorwayInstantDetailsDto(
     @SerialName("air_pressure_at_sea_level") val airPressureAtSeaLevel: Double? = null,
     @SerialName("air_temperature") val airTemperature: Double? = null,
+    @SerialName("apparent_air_temperature") val apparentAirTemperature: Double? = null,
     @SerialName("cloud_area_fraction") val cloudAreaFraction: Double? = null,
     @SerialName("dew_point_temperature") val dewPointTemperature: Double? = null,
     @SerialName("relative_humidity") val relativeHumidity: Double? = null,

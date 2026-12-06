@@ -3,8 +3,10 @@ package com.vortessence.weather.data.ensemble
 import com.vortessence.weather.core.model.AirQualityData
 import com.vortessence.weather.core.model.CurrentWeather
 import com.vortessence.weather.core.model.DailyPoint
+import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.EnsembleValue
 import com.vortessence.weather.core.model.HourlyPoint
+import com.vortessence.weather.core.model.ModelLineage
 import com.vortessence.weather.core.model.PollenData
 import com.vortessence.weather.core.model.PressureTrend
 import com.vortessence.weather.core.model.WeatherCondition
@@ -12,6 +14,7 @@ import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WeatherSnapshot
 import com.vortessence.weather.core.model.WeatherWarning
+import com.vortessence.weather.data.provider.MetNorwayProvider
 import com.vortessence.weather.data.provider.ProviderForecast
 import com.vortessence.weather.data.provider.RawCurrentWeather
 import com.vortessence.weather.data.provider.RawDailyPoint
@@ -23,8 +26,14 @@ import kotlin.math.abs
 
 /**
  * Combines normalized forecasts from one or more weather providers into a single
- * scientific ensemble snapshot using weighted means for primary values and exact
- * min–max envelopes across contributing providers.
+ * scientific ensemble snapshot using:
+ * - Per-variable **lineage-balanced weighting** (models sharing a numerical family such as
+ *   ECMWF IFS + AIFS or DWD ICON + MeteoSwiss ICON-CH split voting mass only among members
+ *   contributing to that variable/timestep, preventing double-counting).
+ * - Selectable **weighted mean** or **weighted median** central value with exact raw
+ *   min–max variation envelopes.
+ * - **Hierarchical 3-tier weather condition consensus** (`PRECIPITATION` vs `NON_PRECIPITATION`
+ *   → semantic sub-group → leaf code, deriving `SKY` states from consensus cloud cover when available).
  */
 object WeightedEnsembleCombiner {
 
@@ -39,14 +48,33 @@ object WeightedEnsembleCombiner {
         airQuality: AirQualityData? = null,
         pollen: PollenData? = null,
         warnings: List<WeatherWarning> = emptyList(),
+        aggregationMode: EnsembleAggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
+        lineageBalancing: Boolean = true,
     ): WeatherSnapshot {
         require(forecasts.isNotEmpty()) { "At least one ProviderForecast is required." }
 
-        val effectiveWeights: Map<WeatherProviderId, Double> = forecasts.associate { forecast ->
+        val userWeights: Map<WeatherProviderId, Double> = forecasts.associate { forecast ->
             val raw = weights[forecast.providerId]
             val valid = if (raw != null && raw.isFinite() && raw > 0.0) raw else 1.0
             forecast.providerId to valid
         }
+
+        val isNordicOrArctic = MetNorwayProvider.isNordicOrArctic(place)
+        val lineageOf: (WeatherProviderId) -> ModelLineage = { pid ->
+            if (pid == WeatherProviderId.MET_NORWAY && !isNordicOrArctic) {
+                // Outside the Nordic/Arctic MEPS domain, api.met.no serves ECMWF IFS HRES.
+                ModelLineage.ECMWF
+            } else {
+                pid.lineage
+            }
+        }
+
+        val config = CombineConfig(
+            userWeights = userWeights,
+            aggregationMode = aggregationMode,
+            lineageBalancing = lineageBalancing,
+            lineageOf = lineageOf,
+        )
 
         val timezoneId = forecasts.firstNotNullOfOrNull { it.timezoneId?.takeIf(String::isNotBlank) }
             ?: place.timezoneId.takeIf(String::isNotBlank)
@@ -57,11 +85,11 @@ object WeightedEnsembleCombiner {
             ?: zone.rules.getOffset(Instant.ofEpochSecond(nowEpochSec)).totalSeconds
 
         val todayLocalDate = Instant.ofEpochSecond(nowEpochSec).atZone(zone).toLocalDate().toString()
-        val combinedHourly = combineHourly(forecasts, effectiveWeights, nowEpochSec)
-        val combinedDaily = combineDaily(forecasts, effectiveWeights, minLocalDateIso = todayLocalDate)
+        val combinedHourly = combineHourly(forecasts, config, nowEpochSec)
+        val combinedDaily = combineDaily(forecasts, config, minLocalDateIso = todayLocalDate)
         val combinedCurrent = combineCurrent(
             forecasts = forecasts,
-            weights = effectiveWeights,
+            config = config,
             combinedHourly = combinedHourly,
             nowEpochSec = nowEpochSec,
         )
@@ -98,9 +126,40 @@ object WeightedEnsembleCombiner {
         )
     }
 
+    /**
+     * Adjusts weights among the currently contributing [providers] so multiple variants sharing a
+     * [ModelLineage] split the family's average user weight rather than double-voting.
+     * A lone active contributor in its family always keeps 100% of its user weight.
+     */
+    internal fun effectiveWeightsFor(
+        providers: Collection<WeatherProviderId>,
+        userWeights: Map<WeatherProviderId, Double>,
+        lineageBalancing: Boolean,
+        lineageOf: (WeatherProviderId) -> ModelLineage = { it.lineage },
+    ): Map<WeatherProviderId, Double> {
+        if (!lineageBalancing || providers.size <= 1) {
+            return providers.associateWith { pid ->
+                userWeights[pid]?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            }
+        }
+        val countsByLineage = HashMap<ModelLineage, Int>(providers.size)
+        for (pid in providers) {
+            val lineage = lineageOf(pid)
+            countsByLineage[lineage] = (countsByLineage[lineage] ?: 0) + 1
+        }
+        return providers.associateWith { pid ->
+            val raw = userWeights[pid]?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            val count = countsByLineage[lineageOf(pid)] ?: 1
+            raw / count.toDouble()
+        }
+    }
+
     internal fun combineScalar(
         values: Map<WeatherProviderId, Double>,
         weights: Map<WeatherProviderId, Double>,
+        aggregationMode: EnsembleAggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
+        lineageBalancing: Boolean = false,
+        lineageOf: (WeatherProviderId) -> ModelLineage = { it.lineage },
     ): EnsembleValue? {
         val finite = linkedMapOf<WeatherProviderId, Double>()
         for ((provider, value) in values) {
@@ -110,31 +169,77 @@ object WeightedEnsembleCombiner {
         }
         if (finite.isEmpty()) return null
 
-        var weightedSum = 0.0
-        var totalWeight = 0.0
+        val effWeights = effectiveWeightsFor(
+            providers = finite.keys,
+            userWeights = weights,
+            lineageBalancing = lineageBalancing,
+            lineageOf = lineageOf,
+        )
+
         var minVal = Double.POSITIVE_INFINITY
         var maxVal = Double.NEGATIVE_INFINITY
-
-        for ((provider, value) in finite) {
-            val w = weights[provider]?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
-            weightedSum += value * w
-            totalWeight += w
+        for (value in finite.values) {
             if (value < minVal) minVal = value
             if (value > maxVal) maxVal = value
         }
 
-        val mean = if (totalWeight > 0.0) weightedSum / totalWeight else finite.values.average()
+        val central = when (aggregationMode) {
+            EnsembleAggregationMode.WEIGHTED_MEAN -> computeWeightedMean(finite, effWeights)
+            EnsembleAggregationMode.WEIGHTED_MEDIAN -> computeWeightedMedian(finite, effWeights)
+        }
+
         return EnsembleValue(
-            weightedMean = mean,
+            weightedMean = central,
             min = minVal,
             max = maxVal,
             byProvider = finite,
         )
     }
 
+    private fun computeWeightedMean(
+        values: Map<WeatherProviderId, Double>,
+        weights: Map<WeatherProviderId, Double>,
+    ): Double {
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        for ((provider, value) in values) {
+            val w = weights[provider]?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            weightedSum += value * w
+            totalWeight += w
+        }
+        return if (totalWeight > 0.0) weightedSum / totalWeight else values.values.average()
+    }
+
+    internal fun computeWeightedMedian(
+        values: Map<WeatherProviderId, Double>,
+        weights: Map<WeatherProviderId, Double>,
+    ): Double {
+        val sorted = values.entries
+            .map { (pid, v) -> v to (weights[pid]?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0) }
+            .sortedBy { it.first }
+        if (sorted.size == 1) return sorted[0].first
+
+        val totalWeight = sorted.sumOf { it.second }
+        if (totalWeight <= 0.0) return sorted[sorted.size / 2].first
+
+        val half = totalWeight / 2.0
+        var cumulative = 0.0
+        for (i in sorted.indices) {
+            val (value, w) = sorted[i]
+            cumulative += w
+            if (abs(cumulative - half) <= 1e-12 && i + 1 < sorted.size) {
+                return (value + sorted[i + 1].first) / 2.0
+            }
+            if (cumulative > half) {
+                return value
+            }
+        }
+        return sorted.last().first
+    }
+
     private fun combineCurrent(
         forecasts: List<ProviderForecast>,
-        weights: Map<WeatherProviderId, Double>,
+        config: CombineConfig,
         combinedHourly: List<HourlyPoint>,
         nowEpochSec: Long,
     ): CurrentWeather {
@@ -148,28 +253,24 @@ object WeightedEnsembleCombiner {
 
         val nearestCombinedHour = combinedHourly.minByOrNull { abs(it.epochSec - nowEpochSec) }
 
-        val temp = combineScalar(
+        val temp = config.combineScalar(
             providerCurrents.associate { it.first to it.second.temperatureC },
-            weights,
         ) ?: nearestCombinedHour?.temperatureC
             ?: EnsembleValue.constant(0.0)
 
-        val humidity = combineOptionalScalar(providerCurrents, weights) { it.relativeHumidityPercent }
+        val humidity = combineOptionalScalar(providerCurrents, config) { it.relativeHumidityPercent }
             ?: nearestCombinedHour?.relativeHumidityPercent
 
-        val windSpeed = combineOptionalScalar(providerCurrents, weights) { it.windSpeedKmh }
+        val windSpeed = combineOptionalScalar(providerCurrents, config) { it.windSpeedKmh }
             ?: nearestCombinedHour?.windSpeedKmh
 
-        val windGust = combineOptionalScalar(providerCurrents, weights) { it.windGustKmh }
+        val windGust = combineOptionalScalar(providerCurrents, config) { it.windGustKmh }
             ?: nearestCombinedHour?.windGustKmh
 
-        val windDir = MeteorologyMath.weightedCircularMeanDeg(
-            providerCurrents.mapNotNull { (pid, raw) ->
-                raw.windDirectionDeg?.let { it to (weights[pid] ?: 1.0) }
-            },
-        ) ?: nearestCombinedHour?.windDirectionDeg
+        val windDir = combineWindDirection(providerCurrents, config) { it.windDirectionDeg }
+            ?: nearestCombinedHour?.windDirectionDeg
 
-        val apparent = combineOptionalScalar(providerCurrents, weights) { it.apparentTemperatureC }
+        val apparent = combineOptionalScalar(providerCurrents, config) { it.apparentTemperatureC }
             ?: nearestCombinedHour?.apparentTemperatureC
             ?: EnsembleValue.constant(
                 MeteorologyMath.apparentTemperatureC(
@@ -179,14 +280,14 @@ object WeightedEnsembleCombiner {
                 ),
             )
 
-        val dewPoint = combineOptionalScalar(providerCurrents, weights) { it.dewPointC }
+        val dewPoint = combineOptionalScalar(providerCurrents, config) { it.dewPointC }
             ?: nearestCombinedHour?.dewPointC
             ?: humidity?.let { h ->
                 MeteorologyMath.dewPointC(temp.weightedMean, h.weightedMean)
                     ?.let { EnsembleValue.constant(it) }
             }
 
-        val pressure = combineOptionalScalar(providerCurrents, weights) { it.surfacePressureHpa }
+        val pressure = combineOptionalScalar(providerCurrents, config) { it.surfacePressureHpa }
             ?: nearestCombinedHour?.surfacePressureHpa
 
         val pressureTrend = computePressureTrend(
@@ -195,28 +296,29 @@ object WeightedEnsembleCombiner {
             currentPressureHpa = pressure?.weightedMean,
         )
 
-        val visibility = combineOptionalScalar(providerCurrents, weights) { it.visibilityMeters }
+        val visibility = combineOptionalScalar(providerCurrents, config) { it.visibilityMeters }
             ?: nearestCombinedHour?.visibilityMeters
 
-        val uv = combineOptionalScalar(providerCurrents, weights) { it.uvIndex }
+        val uv = combineOptionalScalar(providerCurrents, config) { it.uvIndex }
             ?: nearestCombinedHour?.uvIndex
 
-        val cloud = combineOptionalScalar(providerCurrents, weights) { it.cloudCoverPercent }
+        val cloud = combineOptionalScalar(providerCurrents, config) { it.cloudCoverPercent }
             ?: nearestCombinedHour?.cloudCoverPercent
 
-        val precip = combineOptionalScalar(providerCurrents, weights) { it.precipitationMm }
+        val precip = combineOptionalScalar(providerCurrents, config) { it.precipitationMm }
             ?: nearestCombinedHour?.precipitationMm
 
         val condition = consensusCondition(
-            providerCurrents.map { (pid, raw) -> Triple(pid, raw.condition, weights[pid] ?: 1.0) },
+            entries = providerCurrents.map { (pid, raw) -> pid to raw.condition },
+            config = config,
+            consensusCloudCoverPercent = cloud?.weightedMean,
         ).takeUnless { it == WeatherCondition.UNKNOWN }
             ?: nearestCombinedHour?.condition
             ?: WeatherCondition.UNKNOWN
 
         val isDay = consensusBoolean(
-            providerCurrents.mapNotNull { (pid, raw) ->
-                raw.isDay?.let { it to (weights[pid] ?: 1.0) }
-            },
+            entries = providerCurrents.mapNotNull { (pid, raw) -> raw.isDay?.let { pid to it } },
+            config = config,
         ) ?: nearestCombinedHour?.isDay ?: true
 
         return CurrentWeather(
@@ -241,7 +343,7 @@ object WeightedEnsembleCombiner {
 
     private fun combineHourly(
         forecasts: List<ProviderForecast>,
-        weights: Map<WeatherProviderId, Double>,
+        config: CombineConfig,
         nowEpochSec: Long,
     ): List<HourlyPoint> {
         val minHourlyEpoch = nowEpochSec - HOURLY_PAST_WINDOW_SEC
@@ -260,20 +362,15 @@ object WeightedEnsembleCombiner {
         }
 
         return byHourBucket.mapNotNull { (hourEpoch, entries) ->
-            val temp = combineScalar(
+            val temp = config.combineScalar(
                 entries.associate { it.first to it.second.temperatureC },
-                weights,
             ) ?: return@mapNotNull null
 
-            val humidity = combineOptionalScalar(entries, weights) { it.relativeHumidityPercent }
-            val windSpeed = combineOptionalScalar(entries, weights) { it.windSpeedKmh }
-            val windGust = combineOptionalScalar(entries, weights) { it.windGustKmh }
-            val windDir = MeteorologyMath.weightedCircularMeanDeg(
-                entries.mapNotNull { (pid, raw) ->
-                    raw.windDirectionDeg?.let { it to (weights[pid] ?: 1.0) }
-                },
-            )
-            val apparent = combineOptionalScalar(entries, weights) { it.apparentTemperatureC }
+            val humidity = combineOptionalScalar(entries, config) { it.relativeHumidityPercent }
+            val windSpeed = combineOptionalScalar(entries, config) { it.windSpeedKmh }
+            val windGust = combineOptionalScalar(entries, config) { it.windGustKmh }
+            val windDir = combineWindDirection(entries, config) { it.windDirectionDeg }
+            val apparent = combineOptionalScalar(entries, config) { it.apparentTemperatureC }
                 ?: EnsembleValue.constant(
                     MeteorologyMath.apparentTemperatureC(
                         temperatureC = temp.weightedMean,
@@ -281,26 +378,29 @@ object WeightedEnsembleCombiner {
                         windSpeedKmh = windSpeed?.weightedMean,
                     ),
                 )
-            val dewPoint = combineOptionalScalar(entries, weights) { it.dewPointC }
+            val dewPoint = combineOptionalScalar(entries, config) { it.dewPointC }
                 ?: humidity?.let { h ->
                     MeteorologyMath.dewPointC(temp.weightedMean, h.weightedMean)
                         ?.let { EnsembleValue.constant(it) }
                 }
 
-            val precipProb = combineOptionalScalar(entries, weights) { it.precipitationProbabilityPercent }
-            val precipMm = combineOptionalScalar(entries, weights) { it.precipitationMm }
-            val rainMm = combineOptionalScalar(entries, weights) { it.rainMm }?.weightedMean
-            val snowCm = combineOptionalScalar(entries, weights) { it.snowCm }?.weightedMean
-            val pressure = combineOptionalScalar(entries, weights) { it.surfacePressureHpa }
-            val uv = combineOptionalScalar(entries, weights) { it.uvIndex }
-            val visibility = combineOptionalScalar(entries, weights) { it.visibilityMeters }
-            val cloud = combineOptionalScalar(entries, weights) { it.cloudCoverPercent }
+            val precipProb = combineOptionalScalar(entries, config) { it.precipitationProbabilityPercent }
+            val precipMm = combineOptionalScalar(entries, config) { it.precipitationMm }
+            val rainMm = combineOptionalScalar(entries, config) { it.rainMm }?.weightedMean
+            val snowCm = combineOptionalScalar(entries, config) { it.snowCm }?.weightedMean
+            val pressure = combineOptionalScalar(entries, config) { it.surfacePressureHpa }
+            val uv = combineOptionalScalar(entries, config) { it.uvIndex }
+            val visibility = combineOptionalScalar(entries, config) { it.visibilityMeters }
+            val cloud = combineOptionalScalar(entries, config) { it.cloudCoverPercent }
 
             val condition = consensusCondition(
-                entries.map { (pid, raw) -> Triple(pid, raw.condition, weights[pid] ?: 1.0) },
+                entries = entries.map { (pid, raw) -> pid to raw.condition },
+                config = config,
+                consensusCloudCoverPercent = cloud?.weightedMean,
             )
             val isDay = consensusBoolean(
-                entries.mapNotNull { (pid, raw) -> raw.isDay?.let { it to (weights[pid] ?: 1.0) } },
+                entries = entries.mapNotNull { (pid, raw) -> raw.isDay?.let { pid to it } },
+                config = config,
             ) ?: true
 
             HourlyPoint(
@@ -328,7 +428,7 @@ object WeightedEnsembleCombiner {
 
     private fun combineDaily(
         forecasts: List<ProviderForecast>,
-        weights: Map<WeatherProviderId, Double>,
+        config: CombineConfig,
         minLocalDateIso: String,
     ): List<DailyPoint> {
         val byDate = sortedMapOf<String, MutableList<Pair<WeatherProviderId, RawDailyPoint>>>()
@@ -343,14 +443,12 @@ object WeightedEnsembleCombiner {
         }
 
         return byDate.mapNotNull { (dateIso, entries) ->
-            val minTemp = combineScalar(
+            val minTemp = config.combineScalar(
                 entries.associate { it.first to it.second.temperatureMinC },
-                weights,
             ) ?: return@mapNotNull null
 
-            val maxTemp = combineScalar(
+            val maxTemp = config.combineScalar(
                 entries.associate { it.first to it.second.temperatureMaxC },
-                weights,
             ) ?: return@mapNotNull null
 
             val epochSec = entries.minOf { it.second.epochSec }
@@ -363,22 +461,20 @@ object WeightedEnsembleCombiner {
                 localDateIso = dateIso,
                 epochSec = epochSec,
                 condition = consensusCondition(
-                    entries.map { (pid, raw) -> Triple(pid, raw.condition, weights[pid] ?: 1.0) },
+                    entries = entries.map { (pid, raw) -> pid to raw.condition },
+                    config = config,
+                    consensusCloudCoverPercent = null,
                 ),
                 temperatureMinC = minTemp,
                 temperatureMaxC = maxTemp,
-                apparentTemperatureMinC = combineOptionalScalar(entries, weights) { it.apparentTemperatureMinC },
-                apparentTemperatureMaxC = combineOptionalScalar(entries, weights) { it.apparentTemperatureMaxC },
-                precipitationProbabilityMaxPercent = combineOptionalScalar(entries, weights) { it.precipitationProbabilityMaxPercent },
-                precipitationSumMm = combineOptionalScalar(entries, weights) { it.precipitationSumMm },
-                windSpeedMaxKmh = combineOptionalScalar(entries, weights) { it.windSpeedMaxKmh },
-                windGustMaxKmh = combineOptionalScalar(entries, weights) { it.windGustMaxKmh },
-                windDirectionDominantDeg = MeteorologyMath.weightedCircularMeanDeg(
-                    entries.mapNotNull { (pid, raw) ->
-                        raw.windDirectionDominantDeg?.let { it to (weights[pid] ?: 1.0) }
-                    },
-                ),
-                uvIndexMax = combineOptionalScalar(entries, weights) { it.uvIndexMax },
+                apparentTemperatureMinC = combineOptionalScalar(entries, config) { it.apparentTemperatureMinC },
+                apparentTemperatureMaxC = combineOptionalScalar(entries, config) { it.apparentTemperatureMaxC },
+                precipitationProbabilityMaxPercent = combineOptionalScalar(entries, config) { it.precipitationProbabilityMaxPercent },
+                precipitationSumMm = combineOptionalScalar(entries, config) { it.precipitationSumMm },
+                windSpeedMaxKmh = combineOptionalScalar(entries, config) { it.windSpeedMaxKmh },
+                windGustMaxKmh = combineOptionalScalar(entries, config) { it.windGustMaxKmh },
+                windDirectionDominantDeg = combineWindDirection(entries, config) { it.windDirectionDominantDeg },
+                uvIndexMax = combineOptionalScalar(entries, config) { it.uvIndexMax },
                 sunriseEpochSec = sunrise,
                 sunsetEpochSec = sunset,
                 daylightDurationSec = daylight,
@@ -389,7 +485,7 @@ object WeightedEnsembleCombiner {
 
     private fun <T> combineOptionalScalar(
         entries: List<Pair<WeatherProviderId, T>>,
-        weights: Map<WeatherProviderId, Double>,
+        config: CombineConfig,
         selector: (T) -> Double?,
     ): EnsembleValue? {
         val map = linkedMapOf<WeatherProviderId, Double>()
@@ -399,7 +495,22 @@ object WeightedEnsembleCombiner {
                 map[provider] = value
             }
         }
-        return if (map.isEmpty()) null else combineScalar(map, weights)
+        return if (map.isEmpty()) null else config.combineScalar(map)
+    }
+
+    private fun <T> combineWindDirection(
+        entries: List<Pair<WeatherProviderId, T>>,
+        config: CombineConfig,
+        selector: (T) -> Double?,
+    ): Double? {
+        val valid = entries.mapNotNull { (pid, item) ->
+            selector(item)?.takeIf(Double::isFinite)?.let { pid to it }
+        }
+        if (valid.isEmpty()) return null
+        val effWeights = config.effectiveWeights(valid.map { it.first })
+        return MeteorologyMath.weightedCircularMeanDeg(
+            valid.map { (pid, deg) -> deg to (effWeights[pid] ?: 1.0) },
+        )
     }
 
     private fun nearestHourlyAsCurrent(
@@ -459,36 +570,151 @@ object WeightedEnsembleCombiner {
         return PressureTrend.UNKNOWN
     }
 
+    private enum class ConditionGroup(val tiePriority: Int) {
+        SKY(0),
+        FOG(1),
+        LIQUID(2),
+        FROZEN(3),
+        FREEZING(4),
+        THUNDERSTORM(5),
+    }
+
+    private fun WeatherCondition.toGroup(): ConditionGroup = when (this) {
+        WeatherCondition.THUNDERSTORM,
+        WeatherCondition.THUNDERSTORM_WITH_HAIL,
+        -> ConditionGroup.THUNDERSTORM
+
+        WeatherCondition.FREEZING_DRIZZLE,
+        WeatherCondition.FREEZING_RAIN,
+        -> ConditionGroup.FREEZING
+
+        WeatherCondition.SLIGHT_SNOW,
+        WeatherCondition.MODERATE_SNOW,
+        WeatherCondition.HEAVY_SNOW,
+        WeatherCondition.SNOW_GRAINS,
+        WeatherCondition.SNOW_SHOWERS,
+        -> ConditionGroup.FROZEN
+
+        WeatherCondition.LIGHT_DRIZZLE,
+        WeatherCondition.MODERATE_DRIZZLE,
+        WeatherCondition.DENSE_DRIZZLE,
+        WeatherCondition.SLIGHT_RAIN,
+        WeatherCondition.MODERATE_RAIN,
+        WeatherCondition.HEAVY_RAIN,
+        WeatherCondition.RAIN_SHOWERS,
+        WeatherCondition.HEAVY_RAIN_SHOWERS,
+        -> ConditionGroup.LIQUID
+
+        WeatherCondition.FOG,
+        WeatherCondition.DEPOSITING_RIME_FOG,
+        -> ConditionGroup.FOG
+
+        WeatherCondition.CLEAR,
+        WeatherCondition.MAINLY_CLEAR,
+        WeatherCondition.PARTLY_CLOUDY,
+        WeatherCondition.OVERCAST,
+        WeatherCondition.UNKNOWN,
+        -> ConditionGroup.SKY
+    }
+
+    /**
+     * Hierarchical 3-tier weather condition consensus (with lineage-balanced weights):
+     * 1. `PRECIPITATION` vs `NON_PRECIPITATION` (ties favor `PRECIPITATION` so rain isn't hidden).
+     * 2. Semantic sub-group (`THUNDERSTORM` / `FREEZING` / `FROZEN` / `LIQUID` or `FOG` / `SKY`).
+     * 3. Leaf condition: when `SKY` wins and consensus cloud cover is available, map smoothly via
+     *    conservative thresholds (`<20%` clear, `<45%` mainly clear, `<85%` partly cloudy, else overcast)
+     *    to prevent overcast bias; otherwise take the highest-weighted leaf in the winning group.
+     */
     private fun consensusCondition(
-        votes: List<Triple<WeatherProviderId, WeatherCondition, Double>>,
+        entries: List<Pair<WeatherProviderId, WeatherCondition>>,
+        config: CombineConfig,
+        consensusCloudCoverPercent: Double?,
     ): WeatherCondition {
-        val known = votes.filter { it.second != WeatherCondition.UNKNOWN }
+        val known = entries.filter { it.second != WeatherCondition.UNKNOWN }
         if (known.isEmpty()) return WeatherCondition.UNKNOWN
-        val scores = linkedMapOf<WeatherCondition, Double>()
-        for ((_, condition, weight) in known) {
-            scores[condition] = (scores[condition] ?: 0.0) + weight
+        if (known.size == 1) return known.first().second
+
+        val effWeights = config.effectiveWeights(known.map { it.first })
+        var precipWeight = 0.0
+        var dryWeight = 0.0
+        for ((pid, condition) in known) {
+            val w = effWeights[pid] ?: 1.0
+            if (condition.isPrecipitation) precipWeight += w else dryWeight += w
         }
-        return scores.entries
-            .sortedWith(
-                compareByDescending<Map.Entry<WeatherCondition, Double>> { it.value }
-                    .thenByDescending { it.key.isSevere }
-                    .thenByDescending { it.key.isPrecipitation },
+        val precipWins = precipWeight > 0.0 && precipWeight + WEIGHT_TIE_EPS >= dryWeight
+
+        val branchEntries = known.filter { it.second.isPrecipitation == precipWins }
+        val groupScores = linkedMapOf<ConditionGroup, Double>()
+        for ((pid, condition) in branchEntries) {
+            val group = condition.toGroup()
+            groupScores[group] = (groupScores[group] ?: 0.0) + (effWeights[pid] ?: 1.0)
+        }
+        val maxGroupScore = groupScores.values.max()
+        val winningGroup = groupScores.entries
+            .filter { maxGroupScore - it.value <= WEIGHT_TIE_EPS }
+            .maxBy { it.key.tiePriority }
+            .key
+
+        if (winningGroup == ConditionGroup.SKY && consensusCloudCoverPercent != null && consensusCloudCoverPercent.isFinite()) {
+            return when {
+                consensusCloudCoverPercent < 20.0 -> WeatherCondition.CLEAR
+                consensusCloudCoverPercent < 45.0 -> WeatherCondition.MAINLY_CLEAR
+                consensusCloudCoverPercent < 85.0 -> WeatherCondition.PARTLY_CLOUDY
+                else -> WeatherCondition.OVERCAST
+            }
+        }
+
+        val leafScores = linkedMapOf<WeatherCondition, Double>()
+        for ((pid, condition) in branchEntries) {
+            if (condition.toGroup() != winningGroup) continue
+            leafScores[condition] = (leafScores[condition] ?: 0.0) + (effWeights[pid] ?: 1.0)
+        }
+        val maxLeafScore = leafScores.values.max()
+        return leafScores.entries
+            .filter { maxLeafScore - it.value <= WEIGHT_TIE_EPS }
+            .maxWith(
+                compareBy<Map.Entry<WeatherCondition, Double>> { it.key.isSevere }
+                    .thenBy { it.key.ordinal },
             )
-            .first()
             .key
     }
 
-    private fun consensusBoolean(votes: List<Pair<Boolean, Double>>): Boolean? {
-        if (votes.isEmpty()) return null
+    private fun consensusBoolean(
+        entries: List<Pair<WeatherProviderId, Boolean>>,
+        config: CombineConfig,
+    ): Boolean? {
+        if (entries.isEmpty()) return null
+        val effWeights = config.effectiveWeights(entries.map { it.first })
         var trueWeight = 0.0
         var falseWeight = 0.0
-        for ((value, weight) in votes) {
-            if (value) trueWeight += weight else falseWeight += weight
+        for ((pid, value) in entries) {
+            val w = effWeights[pid] ?: 1.0
+            if (value) trueWeight += w else falseWeight += w
         }
         return trueWeight >= falseWeight
+    }
+
+    private class CombineConfig(
+        val userWeights: Map<WeatherProviderId, Double>,
+        val aggregationMode: EnsembleAggregationMode,
+        val lineageBalancing: Boolean,
+        val lineageOf: (WeatherProviderId) -> ModelLineage,
+    ) {
+        fun effectiveWeights(providers: Collection<WeatherProviderId>): Map<WeatherProviderId, Double> =
+            effectiveWeightsFor(providers, userWeights, lineageBalancing, lineageOf)
+
+        fun combineScalar(values: Map<WeatherProviderId, Double>): EnsembleValue? =
+            combineScalar(
+                values = values,
+                weights = userWeights,
+                aggregationMode = aggregationMode,
+                lineageBalancing = lineageBalancing,
+                lineageOf = lineageOf,
+            )
     }
 
     // UI shows up to 48h + ±3h pressure tendency + 24h stale-cache buffer (avoids storing 240h)
     private const val HOURLY_PAST_WINDOW_SEC = 6L * 3600L
     private const val HOURLY_FUTURE_WINDOW_SEC = 72L * 3600L
+    private const val WEIGHT_TIE_EPS = 1e-9
 }

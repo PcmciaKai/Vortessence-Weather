@@ -180,17 +180,18 @@ class WeatherRepository(
             listOf(WeatherProviderId.OPEN_METEO_AUTO)
         }
 
-        val (forecasts, aqiBundle, warnings) = coroutineScope {
-            val forecastJobs = eligibleProviders.map { providerId ->
+        // Group eligible logical providers by WeatherProvider backend so multi-model providers
+        // (e.g., OpenMeteoProvider) batch all requested models into a single HTTPS request.
+        val groupedByBackend = linkedMapOf<WeatherProvider, MutableList<WeatherProviderId>>()
+        for (providerId in eligibleProviders) {
+            val impl = providerById[providerId] ?: continue
+            groupedByBackend.getOrPut(impl) { mutableListOf() } += providerId
+        }
+
+        val (batchResults, aqiBundle, warnings) = coroutineScope {
+            val forecastJobs = groupedByBackend.entries.map { (impl, ids) ->
                 async {
-                    val impl = providerById[providerId] ?: return@async null
-                    try {
-                        impl.fetchForecast(providerId, place)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
+                    impl.fetchForecasts(ids, place)
                 }
             }
 
@@ -215,10 +216,22 @@ class WeatherRepository(
             }
 
             Triple(
-                forecastJobs.awaitAll().filterNotNull(),
+                forecastJobs.awaitAll(),
                 aqiJob.await(),
                 warningsJob.await(),
             )
+        }
+
+        var forecasts = batchResults.flatMap { it.forecasts }
+        val failedCount = batchResults.sumOf { it.failedCount }
+
+        // If every selected provider was cleanly out-of-coverage (e.g., a border coordinate just
+        // outside rotated regional grids, with zero network errors), fall back to Best Match once.
+        if (forecasts.isEmpty() && failedCount == 0 && WeatherProviderId.OPEN_METEO_AUTO !in eligibleProviders) {
+            val fallbackImpl = providerById[WeatherProviderId.OPEN_METEO_AUTO]
+            if (fallbackImpl != null) {
+                forecasts = fallbackImpl.fetchForecasts(listOf(WeatherProviderId.OPEN_METEO_AUTO), place).forecasts
+            }
         }
 
         if (forecasts.isEmpty()) {
@@ -250,6 +263,8 @@ class WeatherRepository(
             airQuality = aqiBundle.airQuality,
             pollen = aqiBundle.pollen,
             warnings = warnings,
+            aggregationMode = settings.aggregationMode,
+            lineageBalancing = settings.lineageBalancing,
         )
 
         if (persistToCache) {
@@ -261,8 +276,9 @@ class WeatherRepository(
             database.pruneExpiredCache(nowEpochSec - STALE_RETENTION_SECONDS)
         }
 
-        val partialFailureNote = if (forecasts.size < eligibleProviders.size) {
-            "${forecasts.size} of ${eligibleProviders.size} providers responded."
+        val attemptedCount = forecasts.size + failedCount
+        val partialFailureNote = if (failedCount > 0) {
+            "${forecasts.size} of $attemptedCount providers responded."
         } else {
             null
         }
@@ -301,7 +317,7 @@ class WeatherRepository(
         val providerSig = settings.activeProviderWeights.entries
             .sortedBy { it.key.id }
             .joinToString(",") { (id, weight) -> "${id.id}=$weight" }
-        return "$placeId|$providerSig|${settings.warningSource.name}"
+        return "$placeId|$providerSig|${settings.aggregationMode.name}|lb=${settings.lineageBalancing}|${settings.warningSource.name}"
     }
 
     companion object {

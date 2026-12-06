@@ -3,64 +3,174 @@ package com.vortessence.weather.core.model
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 
+/**
+ * Underlying numerical or post-processed model lineage used by the ensemble combiner
+ * to avoid double-counting variants derived from the same dynamical core / analysis.
+ */
+@Serializable
+enum class ModelLineage {
+    AUTO_MIX,
+    ECMWF,
+    UKMO,
+    ICON,
+    GFS,
+    GEM,
+    METEOFRANCE,
+    HARMONIE,
+    JMA,
+    DWD_MOSMIX,
+    SMHI_BLEND,
+    NOAA_NDFD,
+}
+
+@Serializable
+enum class ProviderCategory(val title: String) {
+    GLOBAL("Global Physics Models"),
+    AI_ML("AI / ML Global Models"),
+    REGIONAL("Regional & National Sources"),
+    FALLBACK("Single-Model Fallback"),
+}
+
 @Serializable
 enum class WeatherProviderId(
     val id: String,
     val displayName: String,
     val shortName: String,
     val regionHint: String,
+    val lineage: ModelLineage,
+    val category: ProviderCategory,
     val supportsForecast: Boolean = true,
     val supportsWarnings: Boolean = false,
 ) {
+    OPEN_METEO_ECMWF(
+        id = "open_meteo_ecmwf",
+        displayName = "ECMWF IFS HRES (9 km)",
+        shortName = "ECMWF",
+        regionHint = "Global • 10d • Open-Meteo",
+        lineage = ModelLineage.ECMWF,
+        category = ProviderCategory.GLOBAL,
+    ),
+    OPEN_METEO_UKMO(
+        id = "open_meteo_ukmo",
+        displayName = "UK Met Office",
+        shortName = "UKMO",
+        regionHint = "Global 10 km / UK 2 km • 7d • Open-Meteo",
+        lineage = ModelLineage.UKMO,
+        category = ProviderCategory.GLOBAL,
+    ),
+    OPEN_METEO_DWD_ICON(
+        id = "open_meteo_dwd_icon",
+        displayName = "DWD ICON",
+        shortName = "ICON",
+        regionHint = "Global 13 km / EU 2–6 km • 7.5d • Open-Meteo",
+        lineage = ModelLineage.ICON,
+        category = ProviderCategory.GLOBAL,
+    ),
+    OPEN_METEO_GFS(
+        id = "open_meteo_gfs",
+        displayName = "NOAA GFS",
+        shortName = "GFS",
+        regionHint = "Global 13 km / US 3 km • 10d • Open-Meteo",
+        lineage = ModelLineage.GFS,
+        category = ProviderCategory.GLOBAL,
+    ),
+    OPEN_METEO_GEM(
+        id = "open_meteo_gem",
+        displayName = "Canada GEM (ECCC)",
+        shortName = "GEM",
+        regionHint = "Global 15 km / CA 2.5 km • 10d • Open-Meteo",
+        lineage = ModelLineage.GEM,
+        category = ProviderCategory.GLOBAL,
+    ),
+    OPEN_METEO_METEOFRANCE(
+        id = "open_meteo_meteofrance",
+        displayName = "Météo-France (AROME / ARPEGE)",
+        shortName = "ARPEGE",
+        regionHint = "Global 25 km / FR 1.5 km • 4d • Open-Meteo",
+        lineage = ModelLineage.METEOFRANCE,
+        category = ProviderCategory.GLOBAL,
+    ),
+    OPEN_METEO_ECMWF_AIFS(
+        id = "open_meteo_ecmwf_aifs",
+        displayName = "ECMWF AIFS (AI)",
+        shortName = "AIFS",
+        regionHint = "Global 25 km • Shares ECMWF lineage",
+        lineage = ModelLineage.ECMWF,
+        category = ProviderCategory.AI_ML,
+    ),
+    OPEN_METEO_NOAA_AIGFS(
+        id = "open_meteo_noaa_aigfs",
+        displayName = "NOAA AIGFS (AI)",
+        shortName = "AIGFS",
+        regionHint = "Global 25 km • Shares GFS lineage",
+        lineage = ModelLineage.GFS,
+        category = ProviderCategory.AI_ML,
+    ),
+    BRIGHT_SKY_DWD(
+        id = "bright_sky_dwd",
+        displayName = "DWD MOSMIX (Bright Sky)",
+        shortName = "DWD",
+        regionHint = "Germany & Central EU • Live station obs",
+        lineage = ModelLineage.DWD_MOSMIX,
+        category = ProviderCategory.REGIONAL,
+        supportsWarnings = true,
+    ),
+    OPEN_METEO_METEOSWISS(
+        id = "open_meteo_meteoswiss",
+        displayName = "MeteoSwiss ICON-CH",
+        shortName = "ICON-CH",
+        regionHint = "Alps 1–2 km • 5d • Shares ICON lineage",
+        lineage = ModelLineage.ICON,
+        category = ProviderCategory.REGIONAL,
+    ),
+    OPEN_METEO_KNMI_HARMONIE(
+        id = "open_meteo_knmi_harmonie",
+        displayName = "KNMI HARMONIE-AROME",
+        shortName = "KNMI",
+        regionHint = "W/N Europe 5.5 km • 60h • Open-Meteo",
+        lineage = ModelLineage.HARMONIE,
+        category = ProviderCategory.REGIONAL,
+    ),
+    MET_NORWAY(
+        id = "met_norway",
+        displayName = "MET Norway (MEPS)",
+        shortName = "MET.no",
+        regionHint = "Nordics & Arctic 1–2.5 km • Direct API",
+        lineage = ModelLineage.HARMONIE,
+        category = ProviderCategory.REGIONAL,
+    ),
+    SMHI(
+        id = "smhi",
+        displayName = "SMHI (SNOW1g)",
+        shortName = "SMHI",
+        regionHint = "Nordics & Baltics • 10d • Direct API",
+        lineage = ModelLineage.SMHI_BLEND,
+        category = ProviderCategory.REGIONAL,
+    ),
+    NOAA_NWS(
+        id = "noaa_nws",
+        displayName = "NOAA / NWS (NDFD)",
+        shortName = "NWS",
+        regionHint = "United States 2.5 km • Calibrated blend",
+        lineage = ModelLineage.NOAA_NDFD,
+        category = ProviderCategory.REGIONAL,
+        supportsWarnings = true,
+    ),
+    OPEN_METEO_JMA(
+        id = "open_meteo_jma",
+        displayName = "JMA MSM",
+        shortName = "JMA",
+        regionHint = "Japan & Korea 5 km • 4d • Open-Meteo",
+        lineage = ModelLineage.JMA,
+        category = ProviderCategory.REGIONAL,
+    ),
     OPEN_METEO_AUTO(
         id = "open_meteo_auto",
         displayName = "Open-Meteo (Best Match)",
         shortName = "OM Auto",
-        regionHint = "Global",
-    ),
-    OPEN_METEO_DWD_ICON(
-        id = "open_meteo_dwd_icon",
-        displayName = "Open-Meteo (DWD ICON)",
-        shortName = "ICON",
-        regionHint = "Europe & Global",
-    ),
-    OPEN_METEO_ECMWF(
-        id = "open_meteo_ecmwf",
-        displayName = "Open-Meteo (ECMWF)",
-        shortName = "ECMWF",
-        regionHint = "Global",
-    ),
-    OPEN_METEO_GFS(
-        id = "open_meteo_gfs",
-        displayName = "Open-Meteo (NOAA GFS)",
-        shortName = "GFS",
-        regionHint = "Global",
-    ),
-    OPEN_METEO_METEOFRANCE(
-        id = "open_meteo_meteofrance",
-        displayName = "Open-Meteo (Météo-France)",
-        shortName = "ARPEGE",
-        regionHint = "Europe & Global",
-    ),
-    BRIGHT_SKY_DWD(
-        id = "bright_sky_dwd",
-        displayName = "DWD (Bright Sky)",
-        shortName = "DWD",
-        regionHint = "Germany & Central Europe",
-        supportsWarnings = true,
-    ),
-    MET_NORWAY(
-        id = "met_norway",
-        displayName = "MET Norway",
-        shortName = "MET.no",
-        regionHint = "Global",
-    ),
-    NOAA_NWS(
-        id = "noaa_nws",
-        displayName = "NOAA / NWS",
-        shortName = "NWS",
-        regionHint = "United States",
-        supportsWarnings = true,
+        regionHint = "Global cascade • Turn off when blending models",
+        lineage = ModelLineage.AUTO_MIX,
+        category = ProviderCategory.FALLBACK,
     );
 
     companion object {

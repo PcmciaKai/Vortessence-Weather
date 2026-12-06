@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.vortessence.weather.core.AppContainer
+import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.LocationMode
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.UserSettings
@@ -143,7 +144,13 @@ class WeatherViewModel(
     private fun observeProviderConfigChanges() {
         viewModelScope.launch {
             settingsRepository.settings
-                .map { it.activeProviderWeights to it.warningSource }
+                .map {
+                    Triple(
+                        it.activeProviderWeights,
+                        it.warningSource,
+                        it.aggregationMode to it.lineageBalancing,
+                    )
+                }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -503,6 +510,18 @@ class WeatherViewModel(
                 current.copy(providerWeights = mutable)
             }
         }
+    }
+
+    fun setAggregationMode(mode: EnsembleAggregationMode) {
+        viewModelScope.launch { settingsRepository.setAggregationMode(mode) }
+    }
+
+    fun setLineageBalancing(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setLineageBalancing(enabled) }
+    }
+
+    fun resetProviderDefaults() {
+        viewModelScope.launch { settingsRepository.resetProviderDefaults() }
     }
 
     fun setWarningSource(source: WarningSourcePreference) {

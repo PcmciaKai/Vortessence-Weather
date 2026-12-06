@@ -14,6 +14,7 @@ import com.vortessence.weather.data.provider.BrightSkyDwdProvider
 import com.vortessence.weather.data.provider.MetNorwayProvider
 import com.vortessence.weather.data.provider.NoaaNwsProvider
 import com.vortessence.weather.data.provider.OpenMeteoProvider
+import com.vortessence.weather.data.provider.SmhiProvider
 import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
 import com.vortessence.weather.data.warnings.WarningService
@@ -38,6 +39,7 @@ class AppContainer(context: Context) {
             OpenMeteoProvider(networkClient),
             BrightSkyDwdProvider(networkClient),
             MetNorwayProvider(networkClient),
+            SmhiProvider(networkClient),
             NoaaNwsProvider(networkClient),
         )
     }
