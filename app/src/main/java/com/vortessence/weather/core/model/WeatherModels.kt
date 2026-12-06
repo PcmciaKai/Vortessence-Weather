@@ -394,6 +394,35 @@ data class AirQualityData(
 )
 
 @Serializable
+data class HourlyPollenPoint(
+    val epochSec: Long,
+    val alder: Double? = null,
+    val birch: Double? = null,
+    val grass: Double? = null,
+    val mugwort: Double? = null,
+    val olive: Double? = null,
+    val ragweed: Double? = null,
+) {
+    fun valueFor(type: PollenType): Double? = when (type) {
+        PollenType.ALDER -> alder
+        PollenType.BIRCH -> birch
+        PollenType.GRASS -> grass
+        PollenType.MUGWORT -> mugwort
+        PollenType.OLIVE -> olive
+        PollenType.RAGWEED -> ragweed
+    }
+
+    fun measuredMap(): Map<PollenType, Double> = buildMap {
+        alder?.takeIf { it.isFinite() }?.let { put(PollenType.ALDER, it.coerceAtLeast(0.0)) }
+        birch?.takeIf { it.isFinite() }?.let { put(PollenType.BIRCH, it.coerceAtLeast(0.0)) }
+        olive?.takeIf { it.isFinite() }?.let { put(PollenType.OLIVE, it.coerceAtLeast(0.0)) }
+        grass?.takeIf { it.isFinite() }?.let { put(PollenType.GRASS, it.coerceAtLeast(0.0)) }
+        mugwort?.takeIf { it.isFinite() }?.let { put(PollenType.MUGWORT, it.coerceAtLeast(0.0)) }
+        ragweed?.takeIf { it.isFinite() }?.let { put(PollenType.RAGWEED, it.coerceAtLeast(0.0)) }
+    }
+}
+
+@Serializable
 data class PollenData(
     val fetchedAtEpochSec: Long,
     val alder: Double? = null,
@@ -402,10 +431,30 @@ data class PollenData(
     val mugwort: Double? = null,
     val olive: Double? = null,
     val ragweed: Double? = null,
+    val hourly: List<HourlyPollenPoint> = emptyList(),
     val sourceName: String = "Open-Meteo",
 ) {
     val hasAnyMeasurement: Boolean
-        get() = listOf(alder, birch, grass, mugwort, olive, ragweed).any { it != null }
+        get() = listOf(alder, birch, grass, mugwort, olive, ragweed).any { it != null && it.isFinite() } ||
+            hourly.isNotEmpty()
+
+    fun valueFor(type: PollenType): Double? = when (type) {
+        PollenType.ALDER -> alder
+        PollenType.BIRCH -> birch
+        PollenType.GRASS -> grass
+        PollenType.MUGWORT -> mugwort
+        PollenType.OLIVE -> olive
+        PollenType.RAGWEED -> ragweed
+    }
+
+    fun currentMeasuredMap(): Map<PollenType, Double> = buildMap {
+        alder?.takeIf { it.isFinite() }?.let { put(PollenType.ALDER, it.coerceAtLeast(0.0)) }
+        birch?.takeIf { it.isFinite() }?.let { put(PollenType.BIRCH, it.coerceAtLeast(0.0)) }
+        olive?.takeIf { it.isFinite() }?.let { put(PollenType.OLIVE, it.coerceAtLeast(0.0)) }
+        grass?.takeIf { it.isFinite() }?.let { put(PollenType.GRASS, it.coerceAtLeast(0.0)) }
+        mugwort?.takeIf { it.isFinite() }?.let { put(PollenType.MUGWORT, it.coerceAtLeast(0.0)) }
+        ragweed?.takeIf { it.isFinite() }?.let { put(PollenType.RAGWEED, it.coerceAtLeast(0.0)) }
+    }
 }
 
 @Serializable

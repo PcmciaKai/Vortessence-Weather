@@ -80,7 +80,6 @@ import com.vortessence.weather.core.model.AirQualityData
 import com.vortessence.weather.core.model.AqiScale
 import com.vortessence.weather.core.model.CurrentWeather
 import com.vortessence.weather.core.model.DailyPoint
-import com.vortessence.weather.core.model.PollenData
 import com.vortessence.weather.core.model.PressureTrend
 import com.vortessence.weather.core.model.SunMoonData
 import com.vortessence.weather.core.model.TimestampValue
@@ -1111,79 +1110,6 @@ private fun aqiCategoryInfo(value: Int, scale: AqiScale): Triple<String, Float, 
         value <= 300 -> Triple("Very Unhealthy", value / 300f, Color(0xFFAB47BC))
         else -> Triple("Hazardous", 1f, Color(0xFFD81B60))
     }
-}
-
-@Composable
-fun PollenCard(
-    pollen: PollenData,
-    cardColor: Color,
-    contentColor: Color,
-    secondaryContentColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    val entries = listOfNotNull(
-        pollen.alder?.let { "Alder" to it },
-        pollen.birch?.let { "Birch" to it },
-        pollen.grass?.let { "Grass" to it },
-        pollen.mugwort?.let { "Mugwort" to it },
-        pollen.olive?.let { "Olive" to it },
-        pollen.ragweed?.let { "Ragweed" to it },
-    )
-    if (entries.isEmpty()) return
-
-    val locale = LocalLocale.current.platformLocale
-
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Pollen", style = MaterialTheme.typography.titleMedium, color = contentColor)
-                Text("grains/m³", style = MaterialTheme.typography.labelSmall, color = secondaryContentColor)
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                entries.forEach { (name, value) ->
-                    val (risk, dotColor) = pollenRisk(value)
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = contentColor.copy(alpha = 0.10f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Canvas(modifier = Modifier.size(8.dp)) {
-                                drawCircle(color = dotColor)
-                            }
-                            Text(
-                                text = "$name • $risk (${String.format(locale, "%.0f", value)})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = contentColor,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun pollenRisk(grainsPerM3: Double): Pair<String, Color> = when {
-    grainsPerM3 < 10.0 -> "Low" to Color(0xFF66BB6A)
-    grainsPerM3 < 50.0 -> "Moderate" to Color(0xFFFFCA28)
-    grainsPerM3 < 150.0 -> "High" to Color(0xFFFF7043)
-    else -> "Very High" to Color(0xFFEF5350)
 }
 
 private val SunAngleColor = Color(0xFFFFF0A6)

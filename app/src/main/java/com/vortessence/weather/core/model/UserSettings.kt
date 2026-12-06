@@ -68,6 +68,51 @@ enum class EnsembleAggregationMode(val displayName: String) {
 }
 
 @Serializable
+enum class PollenGroup(val displayName: String) {
+    TREES("Trees"),
+    GRASS("Grass"),
+    WEEDS("Weeds"),
+}
+
+/**
+ * European CAMS pollen species supported by the Open-Meteo Air Quality API, along with
+ * species-specific concentration thresholds (grains/m³) aligned to European allergology
+ * guidance (EAACI / DWD) for normalized 0–100 sub-index scoring.
+ */
+@Serializable
+enum class PollenType(
+    val displayName: String,
+    val group: PollenGroup,
+    val seasonHint: String,
+    val lowMax: Double,
+    val moderateMax: Double,
+    val highMax: Double,
+    val veryHighRef: Double,
+) {
+    ALDER("Alder", PollenGroup.TREES, "Feb–Apr", lowMax = 15.0, moderateMax = 60.0, highMax = 200.0, veryHighRef = 400.0),
+    BIRCH("Birch", PollenGroup.TREES, "Mar–May", lowMax = 15.0, moderateMax = 60.0, highMax = 200.0, veryHighRef = 400.0),
+    OLIVE("Olive", PollenGroup.TREES, "Apr–Jun", lowMax = 15.0, moderateMax = 60.0, highMax = 200.0, veryHighRef = 400.0),
+    GRASS("Grass", PollenGroup.GRASS, "May–Aug", lowMax = 10.0, moderateMax = 30.0, highMax = 100.0, veryHighRef = 200.0),
+    MUGWORT("Mugwort", PollenGroup.WEEDS, "Jul–Sep", lowMax = 5.0, moderateMax = 20.0, highMax = 50.0, veryHighRef = 100.0),
+    RAGWEED("Ragweed", PollenGroup.WEEDS, "Aug–Oct", lowMax = 5.0, moderateMax = 20.0, highMax = 50.0, veryHighRef = 100.0),
+}
+
+/**
+ * Optional personal allergy sensitivity scaling applied to a tracked species' sub-index.
+ * [MODERATE] (1.0×) is the default when toggling a species on so users who do not know
+ * their exact reactivity level still get accurate standard scaling immediately.
+ */
+@Serializable
+enum class PollenSensitivity(
+    val displayName: String,
+    val multiplier: Double,
+) {
+    MILD("Mild", 0.7),
+    MODERATE("Moderate", 1.0),
+    SEVERE("Severe", 1.35),
+}
+
+@Serializable
 data class UserSettings(
     val locationMode: LocationMode = LocationMode.FIXED_PLACE,
     val fixedPlaceId: String? = null,
@@ -76,6 +121,7 @@ data class UserSettings(
     val lineageBalancing: Boolean = true,
     val warningSource: WarningSourcePreference = WarningSourcePreference.AUTO,
     val units: UnitPreferences = UnitPreferences(),
+    val pollenSensitivities: Map<PollenType, PollenSensitivity> = emptyMap(),
     val reducedMotion: Boolean = false,
     val backgroundRefreshEnabled: Boolean = true,
 ) {

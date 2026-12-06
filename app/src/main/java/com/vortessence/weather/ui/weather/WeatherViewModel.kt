@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.vortessence.weather.core.AppContainer
 import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.LocationMode
+import com.vortessence.weather.core.model.PollenSensitivity
+import com.vortessence.weather.core.model.PollenType
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.UserSettings
 import com.vortessence.weather.core.model.WarningSourcePreference
@@ -533,6 +535,12 @@ class WeatherViewModel(
             settingsRepository.update { it.copy(units = transform(it.units)) }
             scheduleWidgetRefresh()
         }
+    }
+
+    fun updatePollenSensitivities(
+        transform: (Map<PollenType, PollenSensitivity>) -> Map<PollenType, PollenSensitivity>,
+    ) {
+        viewModelScope.launch { settingsRepository.updatePollenSensitivities(transform) }
     }
 
     fun setReducedMotion(enabled: Boolean) {

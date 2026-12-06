@@ -83,6 +83,8 @@ import com.vortessence.weather.core.model.DailyPoint
 import com.vortessence.weather.core.model.EnsembleValue
 import com.vortessence.weather.core.model.HourlyPoint
 import com.vortessence.weather.core.model.PollenData
+import com.vortessence.weather.core.model.PollenSensitivity
+import com.vortessence.weather.core.model.PollenType
 import com.vortessence.weather.core.model.PressureTrend
 import com.vortessence.weather.core.model.SunMoonData
 import com.vortessence.weather.core.model.TimestampValue
@@ -103,6 +105,7 @@ import com.vortessence.weather.ui.weather.components.AirQualityCard
 import com.vortessence.weather.ui.weather.components.CompactCurrentMetricsCard
 import com.vortessence.weather.ui.weather.components.DailyForecastCard
 import com.vortessence.weather.ui.weather.components.HourlyEnsembleGraphCard
+import com.vortessence.weather.ui.weather.components.PollenAllergySheet
 import com.vortessence.weather.ui.weather.components.PollenCard
 import com.vortessence.weather.ui.weather.components.StylizedWeatherBackground
 import com.vortessence.weather.ui.weather.components.SunMoonCard
@@ -133,6 +136,7 @@ fun WeatherHomeScreen(
     onClearPreview: () -> Unit,
     onConsumeRequestedPlace: () -> Unit,
     onPermissionResult: (Boolean) -> Unit,
+    onUpdatePollenSensitivities: ((Map<PollenType, PollenSensitivity>) -> Map<PollenType, PollenSensitivity>) -> Unit = {},
     onOpenLocations: () -> Unit,
     onOpenRadar: (WeatherPlace?) -> Unit,
     onOpenSettings: () -> Unit,
@@ -212,6 +216,7 @@ fun WeatherHomeScreen(
                             place = previewPlace,
                             weatherState = state.weatherByPlaceId[previewPlace.id] ?: PlaceWeatherState.Loading,
                             units = state.settings.units,
+                            pollenSensitivities = state.settings.pollenSensitivities,
                             radarClient = radarClient,
                             tileCache = tileCache,
                             isPreview = true,
@@ -222,6 +227,7 @@ fun WeatherHomeScreen(
                             onRefresh = { onRefreshPlace(previewPlace) },
                             onSavePreview = { onSavePlace(previewPlace) },
                             onPinPreviewAsHome = { onSetFixedHome(previewPlace) },
+                            onUpdatePollenSensitivities = onUpdatePollenSensitivities,
                             onOpenRadar = { onOpenRadar(previewPlace) },
                         )
                     }
@@ -253,6 +259,7 @@ fun WeatherHomeScreen(
                             place = place,
                             weatherState = state.weatherByPlaceId[place.id] ?: PlaceWeatherState.Loading,
                             units = state.settings.units,
+                            pollenSensitivities = state.settings.pollenSensitivities,
                             radarClient = radarClient,
                             tileCache = tileCache,
                             isPreview = false,
@@ -263,6 +270,7 @@ fun WeatherHomeScreen(
                             onRefresh = { onRefreshPlace(place) },
                             onSavePreview = {},
                             onPinPreviewAsHome = {},
+                            onUpdatePollenSensitivities = onUpdatePollenSensitivities,
                             onOpenRadar = { onOpenRadar(place) },
                         )
                     }
@@ -359,6 +367,7 @@ private fun WeatherPlacePage(
     place: WeatherPlace,
     weatherState: PlaceWeatherState,
     units: UnitPreferences,
+    pollenSensitivities: Map<PollenType, PollenSensitivity>,
     radarClient: RainViewerRadarClient?,
     tileCache: SlippyTileCache?,
     isPreview: Boolean,
@@ -369,9 +378,11 @@ private fun WeatherPlacePage(
     onRefresh: () -> Unit,
     onSavePreview: () -> Unit,
     onPinPreviewAsHome: () -> Unit,
+    onUpdatePollenSensitivities: ((Map<PollenType, PollenSensitivity>) -> Map<PollenType, PollenSensitivity>) -> Unit,
     onOpenRadar: () -> Unit,
 ) {
     var showWarningsSheet by remember { mutableStateOf(value = false) }
+    var showPollenAllergySheet by remember { mutableStateOf(value = false) }
     val pullRefreshState = rememberPullToRefreshState()
 
     val isRefreshing = (weatherState as? PlaceWeatherState.Loaded)?.isRefreshing == true
@@ -492,6 +503,14 @@ private fun WeatherPlacePage(
                         timezoneId = snapshot.timezoneId,
                         units = units,
                         onDismiss = { showWarningsSheet = false },
+                    )
+                }
+
+                if (showPollenAllergySheet) {
+                    PollenAllergySheet(
+                        sensitivities = pollenSensitivities,
+                        onUpdateSensitivities = onUpdatePollenSensitivities,
+                        onDismiss = { showPollenAllergySheet = false },
                     )
                 }
 
@@ -695,14 +714,22 @@ private fun WeatherPlacePage(
                         }
                     }
 
-                    // Pollen Panel
+                    // Pollen & Personal Allergy Index Panel
                     snapshot.pollen?.let { pollen ->
                         item(key = "pollen", contentType = "pollen") {
                             PollenCard(
                                 pollen = pollen,
+                                nowEpochSec = snapshot.fetchedAtEpochSec,
+                                timezoneId = snapshot.timezoneId,
+                                units = units,
+                                pollenSensitivities = pollenSensitivities,
+                                onEditAllergies = { showPollenAllergySheet = true },
                                 cardColor = skyCardColor,
                                 contentColor = skyContentColor,
                                 secondaryContentColor = skySecondaryColor,
+                                todayDateIsoOverride = todayIso,
+                                use24HourOverride = use24Hour,
+                                localeOverride = locale,
                             )
                         }
                     }

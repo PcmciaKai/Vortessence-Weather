@@ -1,6 +1,7 @@
 package com.vortessence.weather.data.airquality
 
 import com.vortessence.weather.core.model.AirQualityData
+import com.vortessence.weather.core.model.HourlyPollenPoint
 import com.vortessence.weather.core.model.HourlyPollutantPoint
 import com.vortessence.weather.core.model.PollenData
 import com.vortessence.weather.core.model.TimestampValue
@@ -26,7 +27,7 @@ class OpenMeteoAirQualityClient(
         val url = "$BASE_URL?latitude=$lat&longitude=$lon" +
             "&current=$CURRENT_FIELDS" +
             "&hourly=$HOURLY_FIELDS" +
-            "&timeformat=unixtime&timezone=auto&forecast_days=2"
+            "&timeformat=unixtime&timezone=auto&forecast_days=4"
         val body = networkClient.getString(url)
         val dto = networkClient.json.decodeFromString<OpenMeteoAqiResponseDto>(body)
         return mapResponse(dto, Instant.now().epochSecond)
@@ -34,11 +35,14 @@ class OpenMeteoAirQualityClient(
 
     companion object {
         private const val BASE_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+        private const val POLLEN_FIELDS =
+            "alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
         private const val CURRENT_FIELDS =
             "european_aqi,us_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone," +
-                "alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
+                POLLEN_FIELDS
         private const val HOURLY_FIELDS =
-            "european_aqi,us_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone"
+            "european_aqi,us_aqi,pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone," +
+                POLLEN_FIELDS
 
         internal fun mapResponse(
             dto: OpenMeteoAqiResponseDto,
@@ -99,6 +103,40 @@ class OpenMeteoAirQualityClient(
                 }
             }
 
+            val hourlyPollen = buildList {
+                val h = dto.hourly ?: return@buildList
+                val times = h.time.orEmpty()
+                val alderList = h.alderPollen.orEmpty()
+                val birchList = h.birchPollen.orEmpty()
+                val grassList = h.grassPollen.orEmpty()
+                val mugwortList = h.mugwortPollen.orEmpty()
+                val oliveList = h.olivePollen.orEmpty()
+                val ragweedList = h.ragweedPollen.orEmpty()
+                for (i in times.indices) {
+                    val alder = alderList.getOrNull(i)?.takeIf { it.isFinite() }
+                    val birch = birchList.getOrNull(i)?.takeIf { it.isFinite() }
+                    val grass = grassList.getOrNull(i)?.takeIf { it.isFinite() }
+                    val mugwort = mugwortList.getOrNull(i)?.takeIf { it.isFinite() }
+                    val olive = oliveList.getOrNull(i)?.takeIf { it.isFinite() }
+                    val ragweed = ragweedList.getOrNull(i)?.takeIf { it.isFinite() }
+                    if ((alder != null) || (birch != null) || (grass != null) ||
+                        (mugwort != null) || (olive != null) || (ragweed != null)
+                    ) {
+                        add(
+                            HourlyPollenPoint(
+                                epochSec = times[i],
+                                alder = alder?.coerceAtLeast(0.0),
+                                birch = birch?.coerceAtLeast(0.0),
+                                grass = grass?.coerceAtLeast(0.0),
+                                mugwort = mugwort?.coerceAtLeast(0.0),
+                                olive = olive?.coerceAtLeast(0.0),
+                                ragweed = ragweed?.coerceAtLeast(0.0),
+                            ),
+                        )
+                    }
+                }
+            }
+
             val aqi = if (c != null && (c.europeanAqi != null || c.usAqi != null || c.pm25 != null || c.pm10 != null)) {
                 AirQualityData(
                     fetchedAtEpochSec = c.time ?: fetchedAtEpochSec,
@@ -119,18 +157,17 @@ class OpenMeteoAirQualityClient(
                 null
             }
 
-            val pollen = c?.let {
-                PollenData(
-                    fetchedAtEpochSec = it.time ?: fetchedAtEpochSec,
-                    alder = it.alderPollen,
-                    birch = it.birchPollen,
-                    grass = it.grassPollen,
-                    mugwort = it.mugwortPollen,
-                    olive = it.olivePollen,
-                    ragweed = it.ragweedPollen,
-                    sourceName = "Open-Meteo",
-                ).takeIf { p -> p.hasAnyMeasurement }
-            }
+            val pollen = PollenData(
+                fetchedAtEpochSec = c?.time ?: fetchedAtEpochSec,
+                alder = c?.alderPollen?.takeIf { it.isFinite() }?.coerceAtLeast(0.0),
+                birch = c?.birchPollen?.takeIf { it.isFinite() }?.coerceAtLeast(0.0),
+                grass = c?.grassPollen?.takeIf { it.isFinite() }?.coerceAtLeast(0.0),
+                mugwort = c?.mugwortPollen?.takeIf { it.isFinite() }?.coerceAtLeast(0.0),
+                olive = c?.olivePollen?.takeIf { it.isFinite() }?.coerceAtLeast(0.0),
+                ragweed = c?.ragweedPollen?.takeIf { it.isFinite() }?.coerceAtLeast(0.0),
+                hourly = hourlyPollen,
+                sourceName = "Open-Meteo / CAMS",
+            ).takeIf { p -> p.hasAnyMeasurement }
 
             return AirQualityBundle(airQuality = aqi, pollen = pollen)
         }
@@ -173,4 +210,10 @@ internal data class OpenMeteoAqiHourlyDto(
     @SerialName("nitrogen_dioxide") val nitrogenDioxide: List<Double?>? = null,
     @SerialName("sulphur_dioxide") val sulphurDioxide: List<Double?>? = null,
     val ozone: List<Double?>? = null,
+    @SerialName("alder_pollen") val alderPollen: List<Double?>? = null,
+    @SerialName("birch_pollen") val birchPollen: List<Double?>? = null,
+    @SerialName("grass_pollen") val grassPollen: List<Double?>? = null,
+    @SerialName("mugwort_pollen") val mugwortPollen: List<Double?>? = null,
+    @SerialName("olive_pollen") val olivePollen: List<Double?>? = null,
+    @SerialName("ragweed_pollen") val ragweedPollen: List<Double?>? = null,
 )

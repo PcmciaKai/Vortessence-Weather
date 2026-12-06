@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.LocationMode
+import com.vortessence.weather.core.model.PollenSensitivity
+import com.vortessence.weather.core.model.PollenType
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.UserSettings
 import com.vortessence.weather.core.model.WarningSourcePreference
@@ -79,6 +81,12 @@ class SettingsRepository(
     }
 
     suspend fun setUnits(units: UnitPreferences) = update { it.copy(units = units) }
+
+    suspend fun updatePollenSensitivities(
+        transform: (Map<PollenType, PollenSensitivity>) -> Map<PollenType, PollenSensitivity>,
+    ) = update { current ->
+        current.copy(pollenSensitivities = transform(current.pollenSensitivities))
+    }
 
     suspend fun setReducedMotion(enabled: Boolean) = update { it.copy(reducedMotion = enabled) }
 

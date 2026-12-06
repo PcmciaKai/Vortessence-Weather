@@ -116,6 +116,7 @@ fun WeatherApp(container: AppContainer) {
                         onClearPreview = viewModel::clearTemporaryPreview,
                         onConsumeRequestedPlace = viewModel::consumeRequestedPlace,
                         onPermissionResult = viewModel::onLocationPermissionResult,
+                        onUpdatePollenSensitivities = viewModel::updatePollenSensitivities,
                         onOpenLocations = dropUnlessResumed {
                             if (backStack.lastOrNull() != LocationsRoute) {
                                 backStack.add(LocationsRoute)
@@ -198,6 +199,7 @@ fun WeatherApp(container: AppContainer) {
                         onResetProviderDefaults = viewModel::resetProviderDefaults,
                         onSetWarningSource = viewModel::setWarningSource,
                         onUpdateUnits = viewModel::updateUnits,
+                        onUpdatePollenSensitivities = viewModel::updatePollenSensitivities,
                         onSetReducedMotion = viewModel::setReducedMotion,
                         onSetBackgroundRefresh = viewModel::setBackgroundRefreshEnabled,
                         onBack = dropUnlessResumed {

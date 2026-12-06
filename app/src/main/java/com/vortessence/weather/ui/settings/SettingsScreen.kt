@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import com.vortessence.weather.R
 import com.vortessence.weather.core.model.AqiScale
 import com.vortessence.weather.core.model.EnsembleAggregationMode
+import com.vortessence.weather.core.model.PollenSensitivity
+import com.vortessence.weather.core.model.PollenType
 import com.vortessence.weather.core.model.PrecipitationUnit
 import com.vortessence.weather.core.model.PressureUnit
 import com.vortessence.weather.core.model.ProviderCategory
@@ -51,6 +53,7 @@ import com.vortessence.weather.core.model.VisibilityUnit
 import com.vortessence.weather.core.model.WarningSourcePreference
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WindSpeedUnit
+import com.vortessence.weather.ui.weather.components.PollenAllergyEditorContent
 import kotlin.math.abs
 
 private val WEIGHT_STEPS = listOf(0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
@@ -65,6 +68,7 @@ fun SettingsScreen(
     onResetProviderDefaults: () -> Unit,
     onSetWarningSource: (WarningSourcePreference) -> Unit,
     onUpdateUnits: ((UnitPreferences) -> UnitPreferences) -> Unit,
+    onUpdatePollenSensitivities: ((Map<PollenType, PollenSensitivity>) -> Map<PollenType, PollenSensitivity>) -> Unit,
     onSetReducedMotion: (Boolean) -> Unit,
     onSetBackgroundRefresh: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -297,7 +301,32 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Performance, Motion & Background Refresh
+            // 4. Pollen Allergy Profile
+            item(key = "pollen_allergies", contentType = "settings_pollen") {
+                SettingsSectionCard(
+                    title = "Pollen Allergy Profile",
+                    subtitle = "Choose pollen you react to for a personal 0–100 index. Default is Moderate — adjust only if you know a pollen hits you harder or lighter. Leave all off to view overall pollen.",
+                    headerAction = if (settings.pollenSensitivities.isNotEmpty()) {
+                        {
+                            TextButton(
+                                onClick = { onUpdatePollenSensitivities { emptyMap() } },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text("Clear all")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                ) {
+                    PollenAllergyEditorContent(
+                        sensitivities = settings.pollenSensitivities,
+                        onUpdateSensitivities = onUpdatePollenSensitivities,
+                    )
+                }
+            }
+
+            // 5. Performance, Motion & Background Refresh
             item(key = "performance", contentType = "settings_performance") {
                 SettingsSectionCard(title = "Efficiency & Background Sync") {
                     Row(
