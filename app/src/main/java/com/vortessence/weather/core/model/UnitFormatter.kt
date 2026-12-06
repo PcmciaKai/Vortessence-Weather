@@ -2,6 +2,7 @@ package com.vortessence.weather.core.model
 
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pure conversion and formatting utilities for scientific weather readouts.
@@ -142,6 +143,23 @@ object UnitFormatter {
             String.format(locale, "%.1f", converted)
         }
         return "$num ${unit.symbol}"
+    }
+
+    /**
+     * Formats large astronomical distances (e.g., Earth–Moon distance) in km or miles matching
+     * the user's distance unit preference.
+     */
+    fun formatLargeDistanceKm(
+        kilometers: Double,
+        unit: VisibilityUnit,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        if (!kilometers.isFinite()) return "--"
+        val converted = when (unit) {
+            VisibilityUnit.KM -> kilometers
+            VisibilityUnit.MILES -> kilometers / 1.609344
+        }.coerceAtLeast(0.0)
+        return "${String.format(locale, "%,d", converted.roundToLong())} ${unit.symbol}"
     }
 
     private val COMPASS_DIRECTIONS = arrayOf(

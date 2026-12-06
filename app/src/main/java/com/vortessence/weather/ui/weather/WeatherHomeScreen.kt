@@ -592,9 +592,11 @@ private fun WeatherPlacePage(
                         }
                     }
 
-                    // Sun, Twilight (Golden Hour / Full Dark) & Moon Panel
+                    // Sun, Twilight (Golden/Blue Hour & Civil/Nautical/Astro) & Moon Panel
                     snapshot.sunMoon?.let { sunMoon ->
                         item(key = "sun_moon") {
+                            val todayIdx = snapshot.daily.indexOfFirst { it.localDateIso == todayIso }
+                                .takeIf { it >= 0 } ?: 0
                             SunMoonCard(
                                 sunMoon = sunMoon,
                                 latitude = place.latitude,
@@ -605,6 +607,8 @@ private fun WeatherPlacePage(
                                 cardColor = skyCardColor,
                                 contentColor = skyContentColor,
                                 secondaryContentColor = skySecondaryColor,
+                                tomorrowDaily = snapshot.daily.getOrNull(todayIdx + 1),
+                                dayAfterTomorrowDaily = snapshot.daily.getOrNull(todayIdx + 2),
                             )
                         }
                     }

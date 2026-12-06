@@ -158,17 +158,29 @@ object MeteorologyMath {
         return asin(sinAlt) * RAD_TO_DEG
     }
 
-    /**
-     * Lunar apparent altitude in degrees at [epochSec] for observer ([latDeg], [lonDeg]).
-     * Uses Meeus / Van Flandern-Pulkkinen low-precision lunar coordinates (~0.3° / ~2-min rise/set accuracy).
-     */
-    fun moonAltitudeDeg(epochSec: Long, latDeg: Double, lonDeg: Double): Double {
-        val d = (epochSec - J2000_EPOCH_SEC).toDouble() / 86_400.0
-        val l = (218.316 + 13.176396 * d) * DEG_TO_RAD // Mean ecliptic longitude
-        val m = (134.963 + 13.064993 * d) * DEG_TO_RAD // Mean anomaly
-        val f = (93.272 + 13.229350 * d) * DEG_TO_RAD  // Mean distance from ascending node
+    data class MoonPosition(
+        val altitudeDeg: Double,
+        val azimuthDeg: Double,
+        val distanceKm: Double,
+    )
 
-        val eclLon = l + (6.289 * sin(m)) * DEG_TO_RAD
+    /**
+     * Lunar topocentric horizontal coordinates (altitude, azimuth clockwise from North) and
+     * geocentric distance in km at [epochSec] for observer ([latDeg], [lonDeg]).
+     * Uses Meeus / Van Flandern-Pulkkinen low-precision lunar theory (~0.25° / ~500 km accuracy).
+     */
+    fun computeMoonPosition(epochSec: Long, latDeg: Double, lonDeg: Double): MoonPosition {
+        val d = (epochSec - J2000_EPOCH_SEC).toDouble() / 86_400.0
+        val l = (218.316 + 13.176396 * d) * DEG_TO_RAD  // Mean ecliptic longitude
+        val m = (134.963 + 13.064993 * d) * DEG_TO_RAD  // Moon's mean anomaly
+        val f = (93.272 + 13.229350 * d) * DEG_TO_RAD   // Mean distance from ascending node
+        val elong = (297.850 + 12.190749 * d) * DEG_TO_RAD // Mean elongation from Sun
+
+        val eclLon = l + (
+            6.289 * sin(m) +
+                1.274 * sin(2.0 * elong - m) +
+                0.658 * sin(2.0 * elong)
+            ) * DEG_TO_RAD
         val eclLat = (5.128 * sin(f)) * DEG_TO_RAD
         val obliquity = 23.4397 * DEG_TO_RAD
 
@@ -185,10 +197,36 @@ object MeteorologyMath {
 
         val latRad = latDeg * DEG_TO_RAD
         val sinAlt = (sin(latRad) * sin(dec) + cos(latRad) * cos(dec) * cos(hourAngle)).coerceIn(-1.0, 1.0)
-        val altDeg = asin(sinAlt) * RAD_TO_DEG
-        // Atmospheric refraction + horizontal parallax correction (~+0.133° effective threshold is handled by caller)
-        return altDeg
+        val geoAltRad = asin(sinAlt)
+
+        // Azimuth measured clockwise from true North (0° = N, 90° = E, 180° = S, 270° = W)
+        val azY = -sin(hourAngle) * cos(dec)
+        val azX = sin(dec) * cos(latRad) - cos(dec) * sin(latRad) * cos(hourAngle)
+        val azDeg = (((atan2(azY, azX) * RAD_TO_DEG) % 360.0) + 360.0) % 360.0
+
+        // Geocentric Earth–Moon center distance (km), Meeus Ch. 47 leading terms (~356,400–406,700 km)
+        val distanceKm = 385_001.0 -
+            20_905.0 * cos(m) -
+            3_699.0 * cos(2.0 * elong - m) -
+            2_956.0 * cos(2.0 * elong) -
+            570.0 * cos(2.0 * m)
+
+        // Topocentric horizontal parallax correction (~0.89°–1.02° at horizon, 0° at zenith)
+        val parallaxDeg = (EARTH_MEAN_RADIUS_KM / distanceKm) * RAD_TO_DEG * cos(geoAltRad)
+        val altDeg = (geoAltRad * RAD_TO_DEG) - parallaxDeg
+
+        return MoonPosition(
+            altitudeDeg = altDeg,
+            azimuthDeg = azDeg,
+            distanceKm = distanceKm,
+        )
     }
+
+    /**
+     * Lunar apparent altitude in degrees at [epochSec] for observer ([latDeg], [lonDeg]).
+     */
+    fun moonAltitudeDeg(epochSec: Long, latDeg: Double, lonDeg: Double): Double =
+        computeMoonPosition(epochSec, latDeg, lonDeg).altitudeDeg
 
     /**
      * Scans `[startEpochSec, endEpochSec]` in 10-minute intervals and bisection-refines
@@ -236,6 +274,174 @@ object MeteorologyMath {
         return ((rad % twoPi) + twoPi) % twoPi
     }
 
+    data class SolarStatus(
+        val isSunUp: Boolean,
+        val altitudeDeg: Double,
+        val nextEventLabel: String?,
+        val nextEventEpochSec: Long?,
+    )
+
+    data class MoonStatus(
+        val isMoonUp: Boolean,
+        val nextEventIsSet: Boolean,
+        val nextEventEpochSec: Long?,
+    )
+
+    data class SolarChartWindow(
+        val startEpochSec: Long,
+        val endEpochSec: Long,
+        val tickEpochs: List<Long>,
+    )
+
+    /**
+     * Computes the live solar elevation, whether the sun is above the horizon, and the next
+     * intuitive solar milestone (e.g. Golden hour, Sunset, Blue hour, Full dark, Sunrise).
+     */
+    fun computeSolarStatus(
+        nowEpochSec: Long,
+        today: SunMoonData,
+        tomorrow: SunMoonData? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+    ): SolarStatus {
+        val altDeg = if ((latitude != null) && (longitude != null) && latitude.isFinite() && longitude.isFinite()) {
+            solarAltitudeDeg(nowEpochSec, latitude, longitude)
+        } else {
+            if (nowEpochSec in today.sunriseEpochSec..today.sunsetEpochSec) 15.0 else -15.0
+        }
+        val isSunUp = if (nowEpochSec in (today.sunriseEpochSec - 3600L)..(today.sunsetEpochSec + 3600L)) {
+            nowEpochSec in today.sunriseEpochSec..today.sunsetEpochSec
+        } else {
+            altDeg >= SUN_HORIZON_DEG
+        }
+
+        val astroDawn = today.astronomicalDawnEpochSec
+        val morningBlueStart = today.morningBlueHourStartEpochSec ?: today.nauticalDawnEpochSec
+        val morningGoldenStart = today.morningGoldenHourStartEpochSec ?: today.civilDawnEpochSec
+        val eveningGoldenStart = today.eveningGoldenHourStartEpochSec
+        val eveningBlueStart = today.eveningGoldenHourEndEpochSec ?: today.civilDuskEpochSec
+        val fullDark = today.astronomicalDuskEpochSec
+
+        val (label, epoch) = when {
+            // Before morning astronomical dawn -> count down to today's Sunrise
+            (astroDawn != null) && (nowEpochSec < astroDawn) ->
+                "Sunrise" to today.sunriseEpochSec
+            // Between astro dawn and morning blue hour
+            (morningBlueStart != null) && (nowEpochSec < morningBlueStart) ->
+                "Blue hour" to morningBlueStart
+            // In morning blue hour -> count down to Golden hour
+            (morningGoldenStart != null) && (nowEpochSec < morningGoldenStart) ->
+                "Golden hour" to morningGoldenStart
+            // Before sunrise -> count down to Sunrise
+            nowEpochSec < today.sunriseEpochSec ->
+                "Sunrise" to today.sunriseEpochSec
+            // Daytime before evening golden hour -> count down to Golden hour
+            (eveningGoldenStart != null) && (nowEpochSec < eveningGoldenStart) ->
+                "Golden hour" to eveningGoldenStart
+            // In evening golden hour before sunset -> count down to Sunset
+            nowEpochSec < today.sunsetEpochSec ->
+                "Sunset" to today.sunsetEpochSec
+            // Post-sunset golden hour -> count down to Blue hour
+            (eveningBlueStart != null) && (nowEpochSec < eveningBlueStart) ->
+                "Blue hour" to eveningBlueStart
+            // Evening blue/twilight -> count down to Full dark
+            (fullDark != null) && (nowEpochSec < fullDark) ->
+                "Full dark" to fullDark
+            // Full night after astronomical dusk -> count down to tomorrow's Sunrise
+            tomorrow != null ->
+                "Sunrise" to tomorrow.sunriseEpochSec
+            else ->
+                null to null
+        }
+
+        return SolarStatus(
+            isSunUp = isSunUp,
+            altitudeDeg = altDeg,
+            nextEventLabel = label,
+            nextEventEpochSec = epoch?.takeIf { it > nowEpochSec },
+        )
+    }
+
+    /**
+     * Computes whether the moon is currently above the horizon and the next upcoming moonrise or
+     * moonset within the next 26 hours.
+     */
+    fun computeMoonStatus(
+        nowEpochSec: Long,
+        latitude: Double,
+        longitude: Double,
+    ): MoonStatus {
+        val moonFn: (Long) -> Double = { t -> moonAltitudeDeg(t, latitude, longitude) }
+        val isUp = moonFn(nowEpochSec) >= MOON_HORIZON_DEG
+        val nextEvent = findCrossing(
+            startEpochSec = nowEpochSec,
+            endEpochSec = nowEpochSec + 26 * 3600L,
+            thresholdDeg = MOON_HORIZON_DEG,
+            rising = !isUp,
+            altitudeFn = moonFn,
+        )
+        return MoonStatus(
+            isMoonUp = isUp,
+            nextEventIsSet = isUp,
+            nextEventEpochSec = nextEvent,
+        )
+    }
+
+    /**
+     * Computes a clean daylight+twilight chart time window centered around solar noon with 5
+     * evenly-spaced round-hour X-axis tick marks (e.g., 06:00, 09:00, 12:00, 15:00, 18:00).
+     */
+    fun computeSolarChartWindow(
+        sunMoon: SunMoonData,
+        timezoneId: String,
+    ): SolarChartWindow {
+        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val noonZdt = Instant.ofEpochSecond(sunMoon.solarNoonEpochSec).atZone(zone)
+        val localDate = noonZdt.toLocalDate()
+        val dayStart = localDate.atStartOfDay(zone).toEpochSecond()
+        val dayEnd = localDate.plusDays(1).atStartOfDay(zone).toEpochSecond()
+
+        val earliestEvent = minOf(
+            sunMoon.astronomicalDawnEpochSec ?: (sunMoon.sunriseEpochSec - 2 * 3600L),
+            sunMoon.sunriseEpochSec - 90 * 60L,
+        ).coerceAtLeast(dayStart)
+        val latestEvent = maxOf(
+            sunMoon.astronomicalDuskEpochSec ?: (sunMoon.sunsetEpochSec + 2 * 3600L),
+            sunMoon.sunsetEpochSec + 90 * 60L,
+        ).coerceAtMost(dayEnd)
+
+        val coreSpanHours = ((latestEvent - earliestEvent).toDouble() / 3600.0).coerceIn(8.0, 24.0)
+        // Pick a clean whole-hour tick spacing for 5 labels (4 intervals)
+        val tickStepHours = when {
+            coreSpanHours <= 13.5 -> 3
+            coreSpanHours <= 17.5 -> 4
+            coreSpanHours <= 21.5 -> 5
+            else -> 6
+        }
+        val tickSpanHours = tickStepHours * 4
+        val noonHourRounded = ((sunMoon.solarNoonEpochSec - dayStart + 1800L) / 3600L).toInt().coerceIn(0, 23)
+        val firstTickHour = (noonHourRounded - (tickSpanHours / 2)).coerceIn(0, (24 - tickSpanHours).coerceAtLeast(0))
+
+        val ticks = (0..4).map { idx ->
+            val h = firstTickHour + idx * tickStepHours
+            if (h >= 24) {
+                dayEnd
+            } else {
+                localDate.atTime(h, 0).atZone(zone).toEpochSecond()
+            }
+        }
+        // Subtle ~1h breathing margin on either side of the outer ticks so twilight curves fit cleanly
+        val marginSec = (tickStepHours * 3600L) / 3L
+        val startEpoch = (ticks.first() - marginSec).coerceAtLeast(dayStart)
+        val endEpoch = (ticks.last() + marginSec).coerceAtMost(dayEnd)
+
+        return SolarChartWindow(
+            startEpochSec = startEpoch,
+            endEpochSec = endEpoch.coerceAtLeast(startEpoch + 3600L),
+            tickEpochs = ticks,
+        )
+    }
+
     fun buildSunMoonData(
         nowEpochSec: Long,
         sunriseEpochSec: Long?,
@@ -257,10 +463,14 @@ object MeteorologyMath {
 
         var astroDawn: Long? = null
         var nauticalDawn: Long? = null
+        var morningBlueStart: Long? = null
         var civilDawn: Long? = null
+        var morningGoldenStart: Long? = null
         var morningGoldenEnd: Long? = null
         var eveningGoldenStart: Long? = null
+        var eveningGoldenEnd: Long? = null
         var civilDusk: Long? = null
+        var eveningBlueEnd: Long? = null
         var nauticalDusk: Long? = null
         var astroDusk: Long? = null
         var moonrise: Long? = null
@@ -279,17 +489,21 @@ object MeteorologyMath {
 
             astroDawn = findCrossing(morningWindowStart, solarNoon, -18.0, rising = true, sunFn)
             nauticalDawn = findCrossing(morningWindowStart, solarNoon, -12.0, rising = true, sunFn)
+            morningBlueStart = findCrossing(morningWindowStart, solarNoon, -8.0, rising = true, sunFn)
             civilDawn = findCrossing(morningWindowStart, solarNoon, -6.0, rising = true, sunFn)
+            morningGoldenStart = findCrossing(morningWindowStart, solarNoon, -4.0, rising = true, sunFn)
             morningGoldenEnd = findCrossing(sunriseEpochSec, solarNoon, 6.0, rising = true, sunFn)
             eveningGoldenStart = findCrossing(solarNoon, sunsetEpochSec, 6.0, rising = false, sunFn)
+            eveningGoldenEnd = findCrossing(solarNoon, eveningWindowEnd, -4.0, rising = false, sunFn)
             civilDusk = findCrossing(sunsetEpochSec, eveningWindowEnd, -6.0, rising = false, sunFn)
+            eveningBlueEnd = findCrossing(sunsetEpochSec, eveningWindowEnd, -8.0, rising = false, sunFn)
             nauticalDusk = findCrossing(sunsetEpochSec, eveningWindowEnd, -12.0, rising = false, sunFn)
             astroDusk = findCrossing(sunsetEpochSec, eveningWindowEnd, -18.0, rising = false, sunFn)
 
-            // Lunar horizon crossing (+0.133° accounts for lunar parallax minus refraction/semi-diameter)
+            // Lunar horizon crossing (-0.833° refraction + semi-diameter; parallax is included in computeMoonPosition)
             val moonFn: (Long) -> Double = { t -> moonAltitudeDeg(t, latitude, longitude) }
-            moonrise = findCrossing(dayStart, dayEnd, 0.133, rising = true, moonFn)
-            moonset = findCrossing(dayStart, dayEnd, 0.133, rising = false, moonFn)
+            moonrise = findCrossing(dayStart, dayEnd, MOON_HORIZON_DEG, rising = true, moonFn)
+            moonset = findCrossing(dayStart, dayEnd, MOON_HORIZON_DEG, rising = false, moonFn)
         }
 
         return SunMoonData(
@@ -300,10 +514,14 @@ object MeteorologyMath {
             daylightDeltaFromYesterdaySec = delta,
             astronomicalDawnEpochSec = astroDawn,
             nauticalDawnEpochSec = nauticalDawn,
+            morningBlueHourStartEpochSec = morningBlueStart,
             civilDawnEpochSec = civilDawn,
+            morningGoldenHourStartEpochSec = morningGoldenStart,
             morningGoldenHourEndEpochSec = morningGoldenEnd,
             eveningGoldenHourStartEpochSec = eveningGoldenStart,
+            eveningGoldenHourEndEpochSec = eveningGoldenEnd,
             civilDuskEpochSec = civilDusk,
+            eveningBlueHourEndEpochSec = eveningBlueEnd,
             nauticalDuskEpochSec = nauticalDusk,
             astronomicalDuskEpochSec = astroDusk,
             moonPhaseFraction = phase,
@@ -315,4 +533,8 @@ object MeteorologyMath {
             nextMajorMoonPhaseEpochSec = nextPhaseEpoch,
         )
     }
+
+    private const val EARTH_MEAN_RADIUS_KM = 6_371.0
+    private const val SUN_HORIZON_DEG = -0.833
+    private const val MOON_HORIZON_DEG = -0.833
 }

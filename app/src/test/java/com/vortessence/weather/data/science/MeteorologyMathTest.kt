@@ -170,4 +170,125 @@ class MeteorologyMathTest {
         assertEquals("New Moon", afterFull.first)
         assertTrue(afterFull.second > refNewMoon + 28 * 86_400L)
     }
+
+    @Test
+    fun buildSunMoonDataComputesPhotographyGoldenAndBlueBoundsStatusAndChartWindow() {
+        // 2026-12-04 in Berlin (52.52°N, 13.405°E, Europe/Berlin UTC+1)
+        val sunrise = 1_796_367_420L
+        val sunset = 1_796_396_040L
+        val noon = 1_796_381_730L
+        val data = MeteorologyMath.buildSunMoonData(
+            nowEpochSec = noon,
+            sunriseEpochSec = sunrise,
+            sunsetEpochSec = sunset,
+            daylightDurationSec = sunset - sunrise,
+            tomorrowDaylightDurationSec = sunset - sunrise - 120L,
+            latitude = 52.52,
+            longitude = 13.405,
+            timezoneId = "Europe/Berlin",
+        )!!
+
+        // Morning Blue (-8°..-4°) -> Morning Golden (-4°..+6°)
+        val mBlueStart = data.morningBlueHourStartEpochSec!!
+        val mGoldenStart = data.morningGoldenHourStartEpochSec!!
+        val mGoldenEnd = data.morningGoldenHourEndEpochSec!!
+        assertTrue(
+            "Strict morning photographic order: nauticalDawn < blue(-8°) < civil(-6°) < golden(-4°) < sunrise < golden(+6°)",
+            data.nauticalDawnEpochSec!! < mBlueStart &&
+                mBlueStart < data.civilDawnEpochSec!! &&
+                data.civilDawnEpochSec!! < mGoldenStart &&
+                mGoldenStart < sunrise &&
+                sunrise < mGoldenEnd,
+        )
+
+        // Evening Golden (+6°..-4°) -> Evening Blue (-4°..-8°)
+        val eGoldenStart = data.eveningGoldenHourStartEpochSec!!
+        val eGoldenEnd = data.eveningGoldenHourEndEpochSec!!
+        val eBlueEnd = data.eveningBlueHourEndEpochSec!!
+        assertTrue(
+            "Strict evening photographic order: golden(+6°) < sunset < golden(-4°) < civil(-6°) < blue(-8°) < nautical(-12°)",
+            eGoldenStart < sunset &&
+                sunset < eGoldenEnd &&
+                eGoldenEnd < data.civilDuskEpochSec!! &&
+                data.civilDuskEpochSec!! < eBlueEnd &&
+                eBlueEnd < data.nauticalDuskEpochSec!!,
+        )
+
+        // Solar status at solar noon reports sun is up and counts down to evening Golden hour
+        val noonStatus = MeteorologyMath.computeSolarStatus(
+            nowEpochSec = noon,
+            today = data,
+            latitude = 52.52,
+            longitude = 13.405,
+        )
+        assertTrue(noonStatus.isSunUp)
+        assertTrue(noonStatus.altitudeDeg > 10.0)
+        assertEquals("Golden hour", noonStatus.nextEventLabel)
+        assertEquals(eGoldenStart, noonStatus.nextEventEpochSec)
+
+        // Chart window yields 5 strictly increasing ticks enclosing sunrise & sunset
+        val window = MeteorologyMath.computeSolarChartWindow(data, "Europe/Berlin")
+        assertEquals(5, window.tickEpochs.size)
+        assertTrue(window.startEpochSec < sunrise && sunset < window.endEpochSec)
+        assertTrue(window.tickEpochs.zipWithNext().all { (a, b) -> b > a })
+
+        // Moon status finds an upcoming rise or set within 26h
+        val moonStatus = MeteorologyMath.computeMoonStatus(noon, 52.52, 13.405)
+        assertNotNull(moonStatus.nextEventEpochSec)
+        assertTrue(moonStatus.nextEventEpochSec!! > noon)
+
+        // Immediately after apparent sunrise, sun is reported as up consistently with sunriseEpochSec
+        val justAfterSunrise = MeteorologyMath.computeSolarStatus(
+            nowEpochSec = sunrise + 120L,
+            today = data,
+            latitude = 52.52,
+            longitude = 13.405,
+        )
+        assertTrue("Expected Sun is up 2 min after sunrise", justAfterSunrise.isSunUp)
+    }
+
+    @Test
+    fun computeMoonPositionReturnsPhysicalAzimuthAltitudeAndDistance() {
+        val epoch = 1_796_381_730L // 2026-12-04 ~12:00 UTC in Berlin
+        val pos = MeteorologyMath.computeMoonPosition(epoch, 52.52, 13.405)
+
+        assertTrue("Azimuth in [0, 360), was ${pos.azimuthDeg}", pos.azimuthDeg in 0.0..<360.0)
+        assertTrue("Altitude in [-90, 90], was ${pos.altitudeDeg}", pos.altitudeDeg in -90.0..90.0)
+        assertTrue("Distance in physical perigee-apogee range, was ${pos.distanceKm}", pos.distanceKm in 350_000.0..410_000.0)
+        assertEquals(pos.altitudeDeg, MeteorologyMath.moonAltitudeDeg(epoch, 52.52, 13.405), 1e-9)
+
+        // 6 hours later the Moon should have moved noticeably across the sky
+        val later = MeteorologyMath.computeMoonPosition(epoch + 6 * 3600L, 52.52, 13.405)
+        assertTrue(
+            "Expected lunar position change over 6 hours",
+            kotlin.math.abs(later.altitudeDeg - pos.altitudeDeg) > 5.0 ||
+                kotlin.math.abs(later.azimuthDeg - pos.azimuthDeg) > 15.0,
+        )
+    }
+
+    @Test
+    fun computeSolarChartWindowStaysAlignedOnDstTransitionDay() {
+        // 2026-03-29 Europe/Berlin spring-forward (23-hour day)
+        // Sunrise ~06:51 CEST (04:51 UTC = 1774759860), Sunset ~19:36 CEST (17:36 UTC = 1774805760)
+        val sunrise = 1_774_759_860L
+        val sunset = 1_774_805_760L
+        val data = MeteorologyMath.buildSunMoonData(
+            nowEpochSec = (sunrise + sunset) / 2L,
+            sunriseEpochSec = sunrise,
+            sunsetEpochSec = sunset,
+            daylightDurationSec = sunset - sunrise,
+            tomorrowDaylightDurationSec = sunset - sunrise + 240L,
+            latitude = 52.52,
+            longitude = 13.405,
+            timezoneId = "Europe/Berlin",
+        )!!
+        val window = MeteorologyMath.computeSolarChartWindow(data, "Europe/Berlin")
+        assertEquals(5, window.tickEpochs.size)
+        assertTrue(window.tickEpochs.zipWithNext().all { (a, b) -> b > a })
+        val zone = java.time.ZoneId.of("Europe/Berlin")
+        assertTrue(
+            "All ticks should land on round local hours (:00)",
+            window.tickEpochs.all { java.time.Instant.ofEpochSecond(it).atZone(zone).minute == 0 },
+        )
+    }
 }

@@ -76,7 +76,70 @@ object TimeFormatHelper {
         val totalMinutes = (durationSec / 60L).coerceAtLeast(0L)
         val hours = totalMinutes / 60L
         val minutes = totalMinutes % 60L
-        return "${hours}h ${minutes}m"
+        return if (minutes < 10L) "${hours}h 0${minutes}m" else "${hours}h ${minutes}m"
+    }
+
+    /**
+     * Formats an upcoming countdown duration concisely: `"52 min"` under 1 hour, `"1h 29m"` above.
+     */
+    fun formatCountdown(durationSec: Long): String {
+        val totalMinutes = ((durationSec + 30L) / 60L).coerceAtLeast(1L)
+        val hours = totalMinutes / 60L
+        val minutes = totalMinutes % 60L
+        return when {
+            hours <= 0L -> "$minutes min"
+            minutes == 0L -> "${hours}h"
+            else -> "${hours}h ${minutes}m"
+        }
+    }
+
+    /**
+     * Formats a time interval cleanly for both 24-hour (`"07:21–08:45"`) and 12-hour
+     * (`"7:21–8:45 AM"` when both share AM/PM, or `"11:45 AM–12:30 PM"` across noon) clocks.
+     */
+    fun formatTimeRange(
+        startEpochSec: Long,
+        endEpochSec: Long,
+        timezoneId: String,
+        use24Hour: Boolean,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val startZdt = Instant.ofEpochSecond(startEpochSec).atZone(zone)
+        val endZdt = Instant.ofEpochSecond(endEpochSec).atZone(zone)
+        if (use24Hour) {
+            val fmt = DateTimeFormatter.ofPattern("HH:mm", locale)
+            return "${startZdt.format(fmt)}–${endZdt.format(fmt)}"
+        }
+        val amPmFmt = DateTimeFormatter.ofPattern("a", locale)
+        val startAmPm = startZdt.format(amPmFmt)
+        val endAmPm = endZdt.format(amPmFmt)
+        return if (startAmPm == endAmPm) {
+            val shortFmt = DateTimeFormatter.ofPattern("h:mm", locale)
+            "${startZdt.format(shortFmt)}–${endZdt.format(shortFmt)} $endAmPm"
+        } else {
+            val fullFmt = DateTimeFormatter.ofPattern("h:mm a", locale)
+            "${startZdt.format(fullFmt)}–${endZdt.format(fullFmt)}"
+        }
+    }
+
+    /**
+     * Formats days remaining until a future astronomical event (`"Today"`, `"1 day"`, `"3 days"`).
+     */
+    fun formatDaysUntil(
+        targetEpochSec: Long,
+        referenceEpochSec: Long,
+        timezoneId: String,
+    ): String {
+        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val refDate = Instant.ofEpochSecond(referenceEpochSec).atZone(zone).toLocalDate()
+        val targetDate = Instant.ofEpochSecond(targetEpochSec).atZone(zone).toLocalDate()
+        val days = java.time.temporal.ChronoUnit.DAYS.between(refDate, targetDate).coerceAtLeast(0L)
+        return when (days) {
+            0L -> "Today"
+            1L -> "1 day"
+            else -> "$days days"
+        }
     }
 
     fun formatDeltaMinutes(deltaSec: Long): String {

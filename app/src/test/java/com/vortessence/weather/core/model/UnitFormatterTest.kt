@@ -61,4 +61,12 @@ class UnitFormatterTest {
         assertEquals("12 km", UnitFormatter.formatVisibility(12000.0, VisibilityUnit.KM, locale = Locale.US))
         assertEquals("1.0 mi", UnitFormatter.formatVisibility(1609.344, VisibilityUnit.MILES, locale = Locale.US))
     }
+
+    @Test
+    fun largeDistanceFormattingRespectsUnits() {
+        assertEquals("384,400 km", UnitFormatter.formatLargeDistanceKm(384_400.0, VisibilityUnit.KM, locale = Locale.US))
+        assertEquals("238,855 mi", UnitFormatter.formatLargeDistanceKm(384_400.0, VisibilityUnit.MILES, locale = Locale.US))
+        assertEquals("0 km", UnitFormatter.formatLargeDistanceKm(-10.0, VisibilityUnit.KM, locale = Locale.US))
+        assertEquals("--", UnitFormatter.formatLargeDistanceKm(Double.NaN, VisibilityUnit.KM, locale = Locale.US))
+    }
 }
