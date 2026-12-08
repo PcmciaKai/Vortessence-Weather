@@ -194,7 +194,7 @@ fun WeatherApp(container: AppContainer) {
                         settings = uiState.settings,
                         onToggleProvider = viewModel::toggleProvider,
                         onSetProviderWeight = viewModel::setProviderWeight,
-                        onSetAggregationMode = viewModel::setAggregationMode,
+                        onSetErrorBandMode = viewModel::setErrorBandMode,
                         onSetLineageBalancing = viewModel::setLineageBalancing,
                         onResetProviderDefaults = viewModel::resetProviderDefaults,
                         onSetWarningSource = viewModel::setWarningSource,

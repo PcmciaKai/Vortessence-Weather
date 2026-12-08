@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vortessence.weather.core.model.DailyPoint
 import com.vortessence.weather.core.model.EnsembleValue
+import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.UnitPreferences
 import java.util.Locale
@@ -89,6 +90,7 @@ fun DailyForecastCard(
     contentColor: Color,
     secondaryContentColor: Color,
     modifier: Modifier = Modifier,
+    errorBandMode: ErrorBandMode = ErrorBandMode.MIN_MAX,
     localeOverride: Locale? = null,
 ) {
     if (daily.isEmpty()) return
@@ -204,6 +206,7 @@ fun DailyForecastCard(
                 todayDateIso = todayDateIso,
                 locale = locale,
                 units = units,
+                errorBandMode = errorBandMode,
                 contentColor = contentColor,
                 secondaryContentColor = secondaryContentColor,
             )
@@ -218,6 +221,7 @@ fun DailyForecastCard(
                 primaryColor = primaryColor,
                 secondaryColor = secondaryLineColor,
                 hasSpread = hasAnySpread,
+                errorBandMode = errorBandMode,
                 hasGusts = daily.any { it.windGustMaxKmh != null },
                 secondaryContentColor = secondaryContentColor,
             )
@@ -229,6 +233,7 @@ fun DailyForecastCard(
                 daily = daily,
                 tab = activeTab,
                 units = units,
+                errorBandMode = errorBandMode,
                 selectedIndex = clampedIndex,
                 highColor = highColor,
                 lowColor = lowColor,
@@ -275,6 +280,7 @@ private fun DailyScrubbedReadout(
     todayDateIso: String,
     locale: Locale,
     units: UnitPreferences,
+    errorBandMode: ErrorBandMode,
     contentColor: Color,
     secondaryContentColor: Color,
 ) {
@@ -369,14 +375,20 @@ private fun DailyScrubbedReadout(
         } else {
             val ensemble = dailyEnsembleForTab(day, tab)
             if ((ensemble != null) && ensemble.hasSpread) {
+                val spreadTitle = when (errorBandMode) {
+                    ErrorBandMode.MIN_MAX -> "Range"
+                    ErrorBandMode.STANDARD_DEVIATION -> "±1σ"
+                }
+                val low = ensemble.bandLower(errorBandMode)
+                val high = ensemble.bandUpper(errorBandMode)
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "Range",
+                        text = spreadTitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryContentColor,
                     )
                     Text(
-                        text = "${formatDailyTabValue(ensemble.min, tab, units, locale)} – ${formatDailyTabValue(ensemble.max, tab, units, locale)}",
+                        text = "${formatDailyTabValue(low, tab, units, locale)} – ${formatDailyTabValue(high, tab, units, locale)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = contentColor,
                     )
@@ -394,6 +406,7 @@ private fun DailyGraphLegendRow(
     primaryColor: Color,
     secondaryColor: Color,
     hasSpread: Boolean,
+    errorBandMode: ErrorBandMode,
     hasGusts: Boolean,
     secondaryContentColor: Color,
 ) {
@@ -424,7 +437,11 @@ private fun DailyGraphLegendRow(
             }
         }
         if (hasSpread) {
-            LegendBandItem("Model range", primaryColor.copy(alpha = 0.28f), labelColor = secondaryContentColor)
+            val bandLabel = when (errorBandMode) {
+                ErrorBandMode.MIN_MAX -> "Model range"
+                ErrorBandMode.STANDARD_DEVIATION -> "±1σ band"
+            }
+            LegendBandItem(bandLabel, primaryColor.copy(alpha = 0.28f), labelColor = secondaryContentColor)
         }
     }
 }
@@ -515,6 +532,7 @@ private fun DailyChartCanvas(
     daily: List<DailyPoint>,
     tab: DailyMetricTab,
     units: UnitPreferences,
+    errorBandMode: ErrorBandMode,
     selectedIndex: Int,
     highColor: Color,
     lowColor: Color,
@@ -589,8 +607,12 @@ private fun DailyChartCanvas(
                     var hi = Double.NEGATIVE_INFINITY
                     for (i in 0 until count) {
                         val d = daily[i]
-                        if (d.temperatureMinC.min < lo) lo = d.temperatureMinC.min
-                        if (d.temperatureMaxC.max > hi) hi = d.temperatureMaxC.max
+                        val dayLo = d.temperatureMinC.bandLower(errorBandMode)
+                        val dayHi = d.temperatureMaxC.bandUpper(errorBandMode)
+                        if (dayLo < lo) lo = dayLo
+                        if (dayHi > hi) hi = dayHi
+                        if (d.temperatureMinC.weightedMean < lo) lo = d.temperatureMinC.weightedMean
+                        if (d.temperatureMaxC.weightedMean > hi) hi = d.temperatureMaxC.weightedMean
                     }
                     val minVal = (if (lo.isFinite()) lo else 0.0) - 1.0
                     val maxVal = (if (hi.isFinite()) hi else 10.0) + 1.0
@@ -603,18 +625,18 @@ private fun DailyChartCanvas(
 
                     val highBand = if ((count >= 2) && daily.any { it.temperatureMaxC.hasSpread }) {
                         Path().apply {
-                            moveTo(xCoords[0], yFor(daily[0].temperatureMaxC.max))
-                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.max))
-                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.min))
+                            moveTo(xCoords[0], yFor(daily[0].temperatureMaxC.bandUpper(errorBandMode)))
+                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.bandUpper(errorBandMode)))
+                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.bandLower(errorBandMode)))
                             close()
                         }
                     } else null
 
                     val lowBand = if ((count >= 2) && daily.any { it.temperatureMinC.hasSpread }) {
                         Path().apply {
-                            moveTo(xCoords[0], yFor(daily[0].temperatureMinC.max))
-                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.max))
-                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.min))
+                            moveTo(xCoords[0], yFor(daily[0].temperatureMinC.bandUpper(errorBandMode)))
+                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.bandUpper(errorBandMode)))
+                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.bandLower(errorBandMode)))
                             close()
                         }
                     } else null
@@ -748,7 +770,8 @@ private fun DailyChartCanvas(
                 for (i in 0 until count) {
                     val ev = ensembles[i]
                     if (ev != null) {
-                        if (ev.max > maxRaw) maxRaw = ev.max
+                        val bandHi = ev.bandUpper(errorBandMode)
+                        if (bandHi > maxRaw) maxRaw = bandHi
                         if (ev.weightedMean > maxRaw) maxRaw = ev.weightedMean
                     }
                     val sv = secondaryValues[i]
@@ -793,14 +816,14 @@ private fun DailyChartCanvas(
                 val bandPath = if ((validIndices.size >= 2) && validIndices.any { ensembles[it]!!.hasSpread }) {
                     Path().apply {
                         val first = validIndices.first()
-                        moveTo(xCoords[first], yFor(ensembles[first]!!.max))
+                        moveTo(xCoords[first], yFor(ensembles[first]!!.bandUpper(errorBandMode)))
                         for (i in 1 until validIndices.size) {
                             val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.max))
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandUpper(errorBandMode)))
                         }
                         for (i in validIndices.lastIndex downTo 0) {
                             val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.min))
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandLower(errorBandMode)))
                         }
                         close()
                     }

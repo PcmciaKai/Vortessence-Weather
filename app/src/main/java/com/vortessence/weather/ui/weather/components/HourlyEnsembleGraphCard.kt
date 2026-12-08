@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vortessence.weather.core.model.EnsembleValue
+import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.HourlyPoint
 import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.UnitPreferences
@@ -97,6 +98,7 @@ fun HourlyEnsembleGraphCard(
     contentColor: Color,
     secondaryContentColor: Color,
     modifier: Modifier = Modifier,
+    errorBandMode: ErrorBandMode = ErrorBandMode.MIN_MAX,
     use24HourOverride: Boolean? = null,
     localeOverride: Locale? = null,
 ) {
@@ -232,6 +234,7 @@ fun HourlyEnsembleGraphCard(
                 use24Hour = use24Hour,
                 locale = locale,
                 units = units,
+                errorBandMode = errorBandMode,
                 contentColor = contentColor,
                 secondaryContentColor = secondaryContentColor,
             )
@@ -255,6 +258,7 @@ fun HourlyEnsembleGraphCard(
                 primaryColor = primaryLineColor,
                 secondaryColor = secondaryLineColor,
                 hasSpread = hasAnySpread,
+                errorBandMode = errorBandMode,
                 secondaryContentColor = secondaryContentColor,
             )
 
@@ -266,6 +270,7 @@ fun HourlyEnsembleGraphCard(
                 anchorIndices = anchorIndices,
                 tab = selectedTab,
                 units = units,
+                errorBandMode = errorBandMode,
                 selectedIndex = clampedIndex,
                 primaryColor = primaryLineColor,
                 secondaryColor = secondaryLineColor,
@@ -311,6 +316,7 @@ private fun HourlyGraphLegendRow(
     primaryColor: Color,
     secondaryColor: Color,
     hasSpread: Boolean,
+    errorBandMode: ErrorBandMode,
     secondaryContentColor: Color,
 ) {
     Row(
@@ -338,7 +344,11 @@ private fun HourlyGraphLegendRow(
             }
         }
         if (hasSpread) {
-            LegendBandItem("Model range", primaryColor.copy(alpha = 0.28f), labelColor = secondaryContentColor)
+            val bandLabel = when (errorBandMode) {
+                ErrorBandMode.MIN_MAX -> "Model range"
+                ErrorBandMode.STANDARD_DEVIATION -> "±1σ band"
+            }
+            LegendBandItem(bandLabel, primaryColor.copy(alpha = 0.28f), labelColor = secondaryContentColor)
         }
     }
 }
@@ -477,6 +487,7 @@ private fun HourlyScrubbedReadout(
     use24Hour: Boolean,
     locale: Locale,
     units: UnitPreferences,
+    errorBandMode: ErrorBandMode,
     contentColor: Color,
     secondaryContentColor: Color,
 ) {
@@ -550,14 +561,20 @@ private fun HourlyScrubbedReadout(
 
         val ensemble = ensembleForTab(point, tab)
         if (ensemble != null && ensemble.hasSpread) {
+            val spreadTitle = when (errorBandMode) {
+                ErrorBandMode.MIN_MAX -> "Range"
+                ErrorBandMode.STANDARD_DEVIATION -> "±1σ"
+            }
+            val low = ensemble.bandLower(errorBandMode)
+            val high = ensemble.bandUpper(errorBandMode)
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = "Range",
+                    text = spreadTitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = secondaryContentColor,
                 )
                 Text(
-                    text = "${formatTabValue(ensemble.min, tab, units)} – ${formatTabValue(ensemble.max, tab, units)}",
+                    text = "${formatTabValue(low, tab, units)} – ${formatTabValue(high, tab, units)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = contentColor,
                 )
@@ -591,6 +608,7 @@ private fun HourlyChartCanvas(
     anchorIndices: List<Int>,
     tab: HourlyMetricTab,
     units: UnitPreferences,
+    errorBandMode: ErrorBandMode,
     selectedIndex: Int,
     primaryColor: Color,
     secondaryColor: Color,
@@ -607,7 +625,7 @@ private fun HourlyChartCanvas(
     // Read selectedIndex ONLY in onDrawBehind so scrubbing never rebuilds chart paths or re-measures text
     val latestSelectedIndex = rememberUpdatedState(selectedIndex)
 
-    val seriesData = remember(points, tab) {
+    val seriesData = remember(points, tab, errorBandMode) {
         val ensembles = points.map { ensembleForTab(it, tab) }
         val secondaryValues = when (tab) {
             HourlyMetricTab.TEMPERATURE -> points.map { it.apparentTemperatureC?.weightedMean }
@@ -619,8 +637,10 @@ private fun HourlyChartCanvas(
         for (i in ensembles.indices) {
             val ev = ensembles[i]
             if (ev != null) {
-                if (ev.min < lo) lo = ev.min
-                if (ev.max > hi) hi = ev.max
+                val bandLo = ev.bandLower(errorBandMode)
+                val bandHi = ev.bandUpper(errorBandMode)
+                if (bandLo < lo) lo = bandLo
+                if (bandHi > hi) hi = bandHi
                 if (ev.weightedMean < lo) lo = ev.weightedMean
                 if (ev.weightedMean > hi) hi = ev.weightedMean
             }
@@ -721,19 +741,19 @@ private fun HourlyChartCanvas(
                     ensembles[idx]?.let { yFor(it.weightedMean) } ?: Float.NaN
                 }
 
-                // Min–max multi-provider variation envelope band
+                // Multi-provider variation / error band
                 val validIndices = ensembles.indices.filter { ensembles[it] != null }
                 val bandPath = if (validIndices.size >= 2 && validIndices.any { ensembles[it]!!.hasSpread }) {
                     Path().apply {
                         val first = validIndices.first()
-                        moveTo(xCoords[first], yFor(ensembles[first]!!.max))
+                        moveTo(xCoords[first], yFor(ensembles[first]!!.bandUpper(errorBandMode)))
                         for (i in 1 until validIndices.size) {
                             val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.max))
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandUpper(errorBandMode)))
                         }
                         for (i in validIndices.lastIndex downTo 0) {
                             val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.min))
+                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandLower(errorBandMode)))
                         }
                         close()
                     }
@@ -756,7 +776,7 @@ private fun HourlyChartCanvas(
                     null
                 }
 
-                // Primary weighted-mean smooth curve
+                // Primary weighted-median smooth curve
                 val linePath = if (validIndices.size >= 2) {
                     Path().apply {
                         val first = validIndices.first()

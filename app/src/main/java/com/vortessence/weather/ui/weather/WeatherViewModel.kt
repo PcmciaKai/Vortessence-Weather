@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.vortessence.weather.core.AppContainer
-import com.vortessence.weather.core.model.EnsembleAggregationMode
+import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.LocationMode
 import com.vortessence.weather.core.model.PollenSensitivity
 import com.vortessence.weather.core.model.PollenType
@@ -150,7 +150,7 @@ class WeatherViewModel(
                     Triple(
                         it.activeProviderWeights,
                         it.warningSource,
-                        it.aggregationMode to it.lineageBalancing,
+                        it.lineageBalancing,
                     )
                 }
                 .distinctUntilChanged()
@@ -514,8 +514,8 @@ class WeatherViewModel(
         }
     }
 
-    fun setAggregationMode(mode: EnsembleAggregationMode) {
-        viewModelScope.launch { settingsRepository.setAggregationMode(mode) }
+    fun setErrorBandMode(mode: ErrorBandMode) {
+        viewModelScope.launch { settingsRepository.setErrorBandMode(mode) }
     }
 
     fun setLineageBalancing(enabled: Boolean) {

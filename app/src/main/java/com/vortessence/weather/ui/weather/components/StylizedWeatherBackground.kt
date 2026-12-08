@@ -33,13 +33,16 @@ data class WeatherSkyPalette(
     val cardScrim: Color,
 )
 
+// Card surfaces are pre-blended to opaque (0xFF) against each palette's middle sky stop so the
+// fixed vertical gradient and animated backdrop don't shift pixel RGB values inside cards while
+// scrolling (which breaks pixel-stitching scrolling screenshots such as Xiaomi Scrollshot).
 private val NightThunderstormPalette = WeatherSkyPalette(
     top = Color(0xFF0E1324),
     middle = Color(0xFF1A223B),
     bottom = Color(0xFF121826),
     onSkyPrimary = Color(0xFFF3F6FF),
     onSkySecondary = Color(0xFFC0CCE4),
-    cardScrim = Color(0xB8182032),
+    cardScrim = Color(0xFF192135),
 )
 
 private val NightSkyPalette = WeatherSkyPalette(
@@ -48,7 +51,7 @@ private val NightSkyPalette = WeatherSkyPalette(
     bottom = Color(0xFF0E1726),
     onSkyPrimary = Color(0xFFF3F7FF),
     onSkySecondary = Color(0xFFBDD0EE),
-    cardScrim = Color(0xB8152033),
+    cardScrim = Color(0xFF152239),
 )
 
 private val ClearDayPalette = WeatherSkyPalette(
@@ -57,7 +60,7 @@ private val ClearDayPalette = WeatherSkyPalette(
     bottom = Color(0xFF79B4EC),
     onSkyPrimary = Color(0xFFFFFFFF),
     onSkySecondary = Color(0xFFE7F2FF),
-    cardScrim = Color(0x380D2B52),
+    cardScrim = Color(0xFF3676BB),
 )
 
 private val PartlyCloudyDayPalette = WeatherSkyPalette(
@@ -66,7 +69,7 @@ private val PartlyCloudyDayPalette = WeatherSkyPalette(
     bottom = Color(0xFF8BB3D6),
     onSkyPrimary = Color(0xFFFFFFFF),
     onSkySecondary = Color(0xFFE6F0FA),
-    cardScrim = Color(0x3D132B45),
+    cardScrim = Color(0xFF4677A5),
 )
 
 private val OvercastDayPalette = WeatherSkyPalette(
@@ -75,7 +78,7 @@ private val OvercastDayPalette = WeatherSkyPalette(
     bottom = Color(0xFF8393A5),
     onSkyPrimary = Color(0xFFFFFFFF),
     onSkySecondary = Color(0xFFE6ECF2),
-    cardScrim = Color(0x451D2632),
+    cardScrim = Color(0xFF536273),
 )
 
 private val SnowDayPalette = WeatherSkyPalette(
@@ -84,7 +87,7 @@ private val SnowDayPalette = WeatherSkyPalette(
     bottom = Color(0xFF9CB1C6),
     onSkyPrimary = Color(0xFFFFFFFF),
     onSkySecondary = Color(0xFFEAF2FA),
-    cardScrim = Color(0x421D2E40),
+    cardScrim = Color(0xFF5A7188),
 )
 
 private val ThunderstormDayPalette = WeatherSkyPalette(
@@ -93,7 +96,7 @@ private val ThunderstormDayPalette = WeatherSkyPalette(
     bottom = Color(0xFF475570),
     onSkyPrimary = Color(0xFFF6F8FF),
     onSkySecondary = Color(0xFFD0DAEE),
-    cardScrim = Color(0x52161E2E),
+    cardScrim = Color(0xFF2A364D),
 )
 
 private val RainDayPalette = WeatherSkyPalette(
@@ -102,7 +105,7 @@ private val RainDayPalette = WeatherSkyPalette(
     bottom = Color(0xFF5D7896),
     onSkyPrimary = Color(0xFFFFFFFF),
     onSkySecondary = Color(0xFFE0ECF8),
-    cardScrim = Color(0x4717283D),
+    cardScrim = Color(0xFF364F6B),
 )
 
 private fun isSnowCondition(condition: WeatherCondition): Boolean = when (condition) {

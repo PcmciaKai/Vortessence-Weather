@@ -7,7 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.vortessence.weather.core.model.EnsembleAggregationMode
+import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.LocationMode
 import com.vortessence.weather.core.model.PollenSensitivity
 import com.vortessence.weather.core.model.PollenType
@@ -60,8 +60,8 @@ class SettingsRepository(
         it.copy(providerWeights = weights)
     }
 
-    suspend fun setAggregationMode(mode: EnsembleAggregationMode) = update {
-        it.copy(aggregationMode = mode)
+    suspend fun setErrorBandMode(mode: ErrorBandMode) = update {
+        it.copy(errorBandMode = mode)
     }
 
     suspend fun setLineageBalancing(enabled: Boolean) = update {
@@ -71,7 +71,7 @@ class SettingsRepository(
     suspend fun resetProviderDefaults() = update {
         it.copy(
             providerWeights = UserSettings.DEFAULT_PROVIDER_WEIGHTS,
-            aggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
+            errorBandMode = ErrorBandMode.MIN_MAX,
             lineageBalancing = true,
         )
     }

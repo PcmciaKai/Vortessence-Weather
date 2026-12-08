@@ -135,4 +135,30 @@ class WeatherModelsTest {
         val decoded = json.decodeFromString<WeatherSnapshot>(encoded)
         assertEquals(snapshot, decoded)
     }
+
+    @Test
+    fun legacySettingsAndEnsembleJsonDecodeGracefully() {
+        val legacySettingsJson = """{"aggregationMode":"WEIGHTED_MEAN","lineageBalancing":false}"""
+        val decodedSettings = json.decodeFromString<UserSettings>(legacySettingsJson)
+        assertEquals(ErrorBandMode.MIN_MAX, decodedSettings.errorBandMode)
+        assertFalse(decodedSettings.lineageBalancing)
+
+        val legacyEnsembleJson = """
+            {
+              "weightedMean": 12.0,
+              "min": 10.0,
+              "max": 14.0,
+              "byProvider": {
+                "OPEN_METEO_ECMWF": 10.0,
+                "OPEN_METEO_GFS": 12.0,
+                "OPEN_METEO_UKMO": 14.0
+              }
+            }
+        """.trimIndent()
+        val decodedEnsemble = json.decodeFromString<EnsembleValue>(legacyEnsembleJson)
+        val expectedSigma = kotlin.math.sqrt(8.0 / 3.0)
+        assertEquals(expectedSigma, decodedEnsemble.resolvedStdDev, 0.001)
+        assertEquals(12.0 - expectedSigma, decodedEnsemble.bandLower(ErrorBandMode.STANDARD_DEVIATION), 0.001)
+        assertEquals(12.0 + expectedSigma, decodedEnsemble.bandUpper(ErrorBandMode.STANDARD_DEVIATION), 0.001)
+    }
 }

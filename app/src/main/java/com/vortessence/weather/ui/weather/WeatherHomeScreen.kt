@@ -81,6 +81,7 @@ import com.vortessence.weather.core.model.AirQualityData
 import com.vortessence.weather.core.model.CurrentWeather
 import com.vortessence.weather.core.model.DailyPoint
 import com.vortessence.weather.core.model.EnsembleValue
+import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.HourlyPoint
 import com.vortessence.weather.core.model.PollenData
 import com.vortessence.weather.core.model.PollenSensitivity
@@ -216,6 +217,7 @@ fun WeatherHomeScreen(
                             place = previewPlace,
                             weatherState = state.weatherByPlaceId[previewPlace.id] ?: PlaceWeatherState.Loading,
                             units = state.settings.units,
+                            errorBandMode = state.settings.errorBandMode,
                             pollenSensitivities = state.settings.pollenSensitivities,
                             radarClient = radarClient,
                             tileCache = tileCache,
@@ -259,6 +261,7 @@ fun WeatherHomeScreen(
                             place = place,
                             weatherState = state.weatherByPlaceId[place.id] ?: PlaceWeatherState.Loading,
                             units = state.settings.units,
+                            errorBandMode = state.settings.errorBandMode,
                             pollenSensitivities = state.settings.pollenSensitivities,
                             radarClient = radarClient,
                             tileCache = tileCache,
@@ -367,6 +370,7 @@ private fun WeatherPlacePage(
     place: WeatherPlace,
     weatherState: PlaceWeatherState,
     units: UnitPreferences,
+    errorBandMode: ErrorBandMode,
     pollenSensitivities: Map<PollenType, PollenSensitivity>,
     radarClient: RainViewerRadarClient?,
     tileCache: SlippyTileCache?,
@@ -621,6 +625,7 @@ private fun WeatherPlacePage(
                             place = place,
                             snapshot = snapshot,
                             units = units,
+                            errorBandMode = errorBandMode,
                             warningNote = weatherState.warningNote,
                             contentColor = skyContentColor,
                             secondaryColor = skySecondaryColor,
@@ -661,6 +666,7 @@ private fun WeatherPlacePage(
                             cardColor = skyCardColor,
                             contentColor = skyContentColor,
                             secondaryContentColor = skySecondaryColor,
+                            errorBandMode = errorBandMode,
                             use24HourOverride = use24Hour,
                             localeOverride = locale,
                         )
@@ -675,6 +681,7 @@ private fun WeatherPlacePage(
                             cardColor = skyCardColor,
                             contentColor = skyContentColor,
                             secondaryContentColor = skySecondaryColor,
+                            errorBandMode = errorBandMode,
                             localeOverride = locale,
                         )
                     }
@@ -779,6 +786,7 @@ private fun HeroWeatherSection(
     place: WeatherPlace,
     snapshot: WeatherSnapshot,
     units: UnitPreferences,
+    errorBandMode: ErrorBandMode,
     warningNote: String?,
     contentColor: Color,
     secondaryColor: Color,
@@ -851,10 +859,24 @@ private fun HeroWeatherSection(
 
         if (current.temperatureC.hasSpread) {
             Spacer(modifier = Modifier.height(4.dp))
-            val minT = UnitFormatter.formatTemperature(current.temperatureC.min, units.temperature, decimals = 1)
-            val maxT = UnitFormatter.formatTemperature(current.temperatureC.max, units.temperature, decimals = 1)
+            val lowT = UnitFormatter.formatTemperature(
+                current.temperatureC.bandLower(errorBandMode),
+                units.temperature,
+                decimals = 1,
+            )
+            val highT = UnitFormatter.formatTemperature(
+                current.temperatureC.bandUpper(errorBandMode),
+                units.temperature,
+                decimals = 1,
+            )
+            val spreadText = when (errorBandMode) {
+                ErrorBandMode.MIN_MAX ->
+                    "Ensemble spread across ${current.temperatureC.byProvider.size} providers: $lowT – $highT"
+                ErrorBandMode.STANDARD_DEVIATION ->
+                    "Ensemble spread (±1σ) across ${current.temperatureC.byProvider.size} providers: $lowT – $highT"
+            }
             Text(
-                text = "Ensemble spread across ${current.temperatureC.byProvider.size} providers: $minT – $maxT",
+                text = spreadText,
                 style = MaterialTheme.typography.labelMedium,
                 color = secondaryColor.copy(alpha = 0.9f),
             )

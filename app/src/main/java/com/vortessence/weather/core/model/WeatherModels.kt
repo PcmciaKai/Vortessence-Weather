@@ -2,6 +2,7 @@ package com.vortessence.weather.core.model
 
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Underlying numerical or post-processed model lineage used by the ensemble combiner
@@ -267,8 +268,11 @@ enum class WarningSeverity(val rank: Int) {
 
 /**
  * Represents a scalar meteorological value combined across one or more providers.
- * [weightedMean] is the primary plotted/displayed value; [min] and [max] form the
- * variation envelope across contributing providers.
+ * [weightedMean] holds the primary plotted/displayed central consensus value (weighted median
+ * across contributing providers); kept under this name for cache JSON compatibility.
+ * [min] and [max] form the raw min–max envelope, and [stdDev] holds the lineage-balanced weighted
+ * standard deviation across contributing providers (`null` only in legacy cached snapshots, where
+ * [resolvedStdDev] falls back to the unweighted standard deviation of [byProvider]).
  */
 @Serializable
 data class EnsembleValue(
@@ -276,9 +280,45 @@ data class EnsembleValue(
     val min: Double,
     val max: Double,
     val byProvider: Map<WeatherProviderId, Double> = emptyMap(),
+    val stdDev: Double? = null,
 ) {
     val hasSpread: Boolean
         get() = byProvider.size > 1 && abs(max - min) > 1e-6
+
+    val resolvedStdDev: Double
+        get() {
+            val stored = stdDev
+            if (stored != null && stored.isFinite() && stored >= 0.0) return stored
+            if (byProvider.size <= 1) return 0.0
+            val values = byProvider.values
+            val mean = values.average()
+            var sumSq = 0.0
+            for (v in values) {
+                val delta = v - mean
+                sumSq += delta * delta
+            }
+            return sqrt((sumSq / values.size).coerceAtLeast(0.0))
+        }
+
+    /**
+     * Lower bound of the displayed error band for [mode].
+     * For [ErrorBandMode.STANDARD_DEVIATION], `center - 1σ` is clamped to `[min, center]`
+     * so skewed ensembles never extend below every contributing provider or physical bounds.
+     */
+    fun bandLower(mode: ErrorBandMode): Double = when (mode) {
+        ErrorBandMode.MIN_MAX -> min
+        ErrorBandMode.STANDARD_DEVIATION -> (weightedMean - resolvedStdDev).coerceIn(min, weightedMean)
+    }
+
+    /**
+     * Upper bound of the displayed error band for [mode].
+     * For [ErrorBandMode.STANDARD_DEVIATION], `center + 1σ` is clamped to `[center, max]`
+     * so skewed ensembles never extend above every contributing provider or physical bounds.
+     */
+    fun bandUpper(mode: ErrorBandMode): Double = when (mode) {
+        ErrorBandMode.MIN_MAX -> max
+        ErrorBandMode.STANDARD_DEVIATION -> (weightedMean + resolvedStdDev).coerceIn(weightedMean, max)
+    }
 
     companion object {
         fun single(provider: WeatherProviderId, value: Double): EnsembleValue = EnsembleValue(
@@ -286,12 +326,14 @@ data class EnsembleValue(
             min = value,
             max = value,
             byProvider = mapOf(provider to value),
+            stdDev = 0.0,
         )
 
         fun constant(value: Double): EnsembleValue = EnsembleValue(
             weightedMean = value,
             min = value,
             max = value,
+            stdDev = 0.0,
         )
     }
 }

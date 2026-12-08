@@ -62,9 +62,9 @@ data class UnitPreferences(
 )
 
 @Serializable
-enum class EnsembleAggregationMode(val displayName: String) {
-    WEIGHTED_MEAN("Weighted mean"),
-    WEIGHTED_MEDIAN("Weighted median"),
+enum class ErrorBandMode(val displayName: String) {
+    MIN_MAX("Min–max range"),
+    STANDARD_DEVIATION("Std. deviation (±1σ)"),
 }
 
 @Serializable
@@ -117,7 +117,7 @@ data class UserSettings(
     val locationMode: LocationMode = LocationMode.FIXED_PLACE,
     val fixedPlaceId: String? = null,
     val providerWeights: Map<WeatherProviderId, Double> = DEFAULT_PROVIDER_WEIGHTS,
-    val aggregationMode: EnsembleAggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
+    val errorBandMode: ErrorBandMode = ErrorBandMode.MIN_MAX,
     val lineageBalancing: Boolean = true,
     val warningSource: WarningSourcePreference = WarningSourcePreference.AUTO,
     val units: UnitPreferences = UnitPreferences(),

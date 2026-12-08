@@ -3,7 +3,6 @@ package com.vortessence.weather.data.ensemble
 import com.vortessence.weather.core.model.AirQualityData
 import com.vortessence.weather.core.model.CurrentWeather
 import com.vortessence.weather.core.model.DailyPoint
-import com.vortessence.weather.core.model.EnsembleAggregationMode
 import com.vortessence.weather.core.model.EnsembleValue
 import com.vortessence.weather.core.model.HourlyPoint
 import com.vortessence.weather.core.model.ModelLineage
@@ -23,6 +22,7 @@ import com.vortessence.weather.data.science.MeteorologyMath
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Combines normalized forecasts from one or more weather providers into a single
@@ -30,8 +30,8 @@ import kotlin.math.abs
  * - Per-variable **lineage-balanced weighting** (models sharing a numerical family such as
  *   ECMWF IFS + AIFS or DWD ICON + MeteoSwiss ICON-CH split voting mass only among members
  *   contributing to that variable/timestep, preventing double-counting).
- * - Selectable **weighted mean** or **weighted median** central value with exact raw
- *   min–max variation envelopes.
+ * - **Weighted median** central value with both exact raw min–max variation envelopes and
+ *   lineage-balanced weighted standard deviations (`±1σ`).
  * - **Hierarchical 3-tier weather condition consensus** (`PRECIPITATION` vs `NON_PRECIPITATION`
  *   → semantic sub-group → leaf code, deriving `SKY` states from consensus cloud cover when available).
  */
@@ -48,7 +48,6 @@ object WeightedEnsembleCombiner {
         airQuality: AirQualityData? = null,
         pollen: PollenData? = null,
         warnings: List<WeatherWarning> = emptyList(),
-        aggregationMode: EnsembleAggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
         lineageBalancing: Boolean = true,
     ): WeatherSnapshot {
         require(forecasts.isNotEmpty()) { "At least one ProviderForecast is required." }
@@ -71,7 +70,6 @@ object WeightedEnsembleCombiner {
 
         val config = CombineConfig(
             userWeights = userWeights,
-            aggregationMode = aggregationMode,
             lineageBalancing = lineageBalancing,
             lineageOf = lineageOf,
         )
@@ -157,7 +155,6 @@ object WeightedEnsembleCombiner {
     internal fun combineScalar(
         values: Map<WeatherProviderId, Double>,
         weights: Map<WeatherProviderId, Double>,
-        aggregationMode: EnsembleAggregationMode = EnsembleAggregationMode.WEIGHTED_MEAN,
         lineageBalancing: Boolean = false,
         lineageOf: (WeatherProviderId) -> ModelLineage = { it.lineage },
     ): EnsembleValue? {
@@ -183,23 +180,23 @@ object WeightedEnsembleCombiner {
             if (value > maxVal) maxVal = value
         }
 
-        val central = when (aggregationMode) {
-            EnsembleAggregationMode.WEIGHTED_MEAN -> computeWeightedMean(finite, effWeights)
-            EnsembleAggregationMode.WEIGHTED_MEDIAN -> computeWeightedMedian(finite, effWeights)
-        }
+        val central = computeWeightedMedian(finite, effWeights)
+        val stdDev = computeWeightedStdDev(finite, effWeights)
 
         return EnsembleValue(
             weightedMean = central,
             min = minVal,
             max = maxVal,
             byProvider = finite,
+            stdDev = stdDev,
         )
     }
 
-    private fun computeWeightedMean(
+    internal fun computeWeightedStdDev(
         values: Map<WeatherProviderId, Double>,
         weights: Map<WeatherProviderId, Double>,
     ): Double {
+        if (values.size <= 1) return 0.0
         var weightedSum = 0.0
         var totalWeight = 0.0
         for ((provider, value) in values) {
@@ -207,7 +204,15 @@ object WeightedEnsembleCombiner {
             weightedSum += value * w
             totalWeight += w
         }
-        return if (totalWeight > 0.0) weightedSum / totalWeight else values.values.average()
+        if (totalWeight <= 0.0) return 0.0
+        val mean = weightedSum / totalWeight
+        var weightedSqDiff = 0.0
+        for ((provider, value) in values) {
+            val w = weights[provider]?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            val diff = value - mean
+            weightedSqDiff += w * diff * diff
+        }
+        return sqrt((weightedSqDiff / totalWeight).coerceAtLeast(0.0))
     }
 
     internal fun computeWeightedMedian(
@@ -696,7 +701,6 @@ object WeightedEnsembleCombiner {
 
     private class CombineConfig(
         val userWeights: Map<WeatherProviderId, Double>,
-        val aggregationMode: EnsembleAggregationMode,
         val lineageBalancing: Boolean,
         val lineageOf: (WeatherProviderId) -> ModelLineage,
     ) {
@@ -707,7 +711,6 @@ object WeightedEnsembleCombiner {
             combineScalar(
                 values = values,
                 weights = userWeights,
-                aggregationMode = aggregationMode,
                 lineageBalancing = lineageBalancing,
                 lineageOf = lineageOf,
             )

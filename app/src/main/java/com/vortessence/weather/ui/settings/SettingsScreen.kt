@@ -39,7 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vortessence.weather.R
 import com.vortessence.weather.core.model.AqiScale
-import com.vortessence.weather.core.model.EnsembleAggregationMode
+import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.PollenSensitivity
 import com.vortessence.weather.core.model.PollenType
 import com.vortessence.weather.core.model.PrecipitationUnit
@@ -63,7 +63,7 @@ fun SettingsScreen(
     settings: UserSettings,
     onToggleProvider: (WeatherProviderId, Boolean) -> Unit,
     onSetProviderWeight: (WeatherProviderId, Double) -> Unit,
-    onSetAggregationMode: (EnsembleAggregationMode) -> Unit,
+    onSetErrorBandMode: (ErrorBandMode) -> Unit,
     onSetLineageBalancing: (Boolean) -> Unit,
     onResetProviderDefaults: () -> Unit,
     onSetWarningSource: (WarningSourcePreference) -> Unit,
@@ -75,7 +75,7 @@ fun SettingsScreen(
 ) {
     val activeWeights = settings.activeProviderWeights
     val isDefaultEnsemble = activeWeights == UserSettings.DEFAULT_PROVIDER_WEIGHTS &&
-        settings.aggregationMode == EnsembleAggregationMode.WEIGHTED_MEAN &&
+        settings.errorBandMode == ErrorBandMode.MIN_MAX &&
         settings.lineageBalancing
 
     Scaffold(
@@ -109,7 +109,7 @@ fun SettingsScreen(
             item(key = "providers", contentType = "settings_providers") {
                 SettingsSectionCard(
                     title = "Weather Data Providers & Weights",
-                    subtitle = "Regional sources auto-filter by location. Open-Meteo models batch into one request. Tap a weight pill to cycle (0.5×–3×).",
+                    subtitle = "Combined using a weighted median. Regional sources auto-filter by location. Open-Meteo models batch into one request. Tap a weight pill to cycle (0.5×–3×).",
                     headerAction = {
                         TextButton(
                             onClick = onResetProviderDefaults,
@@ -121,11 +121,20 @@ fun SettingsScreen(
                     },
                 ) {
                     UnitChipGroup(
-                        label = "Ensemble method",
-                        options = EnsembleAggregationMode.entries,
-                        selected = settings.aggregationMode,
+                        label = "Error bands",
+                        options = ErrorBandMode.entries,
+                        selected = settings.errorBandMode,
                         labelOf = { it.displayName },
-                        onSelect = onSetAggregationMode,
+                        onSelect = onSetErrorBandMode,
+                    )
+                    Text(
+                        text = when (settings.errorBandMode) {
+                            ErrorBandMode.MIN_MAX -> "Shades the full min–max spread across all contributing providers."
+                            ErrorBandMode.STANDARD_DEVIATION -> "Shades the weighted ±1σ standard deviation around the median (clamped to min–max)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(

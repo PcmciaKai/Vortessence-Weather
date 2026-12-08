@@ -263,7 +263,6 @@ class WeatherRepository(
             airQuality = aqiBundle.airQuality,
             pollen = aqiBundle.pollen,
             warnings = warnings,
-            aggregationMode = settings.aggregationMode,
             lineageBalancing = settings.lineageBalancing,
         )
 
@@ -317,7 +316,7 @@ class WeatherRepository(
         val providerSig = settings.activeProviderWeights.entries
             .sortedBy { it.key.id }
             .joinToString(",") { (id, weight) -> "${id.id}=$weight" }
-        return "$placeId|$providerSig|${settings.aggregationMode.name}|lb=${settings.lineageBalancing}|${settings.warningSource.name}"
+        return "$placeId|$providerSig|median_sd|lb=${settings.lineageBalancing}|${settings.warningSource.name}"
     }
 
     companion object {
