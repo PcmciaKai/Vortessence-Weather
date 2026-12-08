@@ -122,7 +122,7 @@ fun RadarPreviewCard(
                     RadarMapCanvas(
                         centerLat = latitude,
                         centerLon = longitude,
-                        zoom = 5.5,
+                        zoom = DEFAULT_RADAR_ZOOM,
                         pinLat = latitude,
                         pinLon = longitude,
                         radarHost = timeline?.host,

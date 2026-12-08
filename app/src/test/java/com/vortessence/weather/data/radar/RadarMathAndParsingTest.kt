@@ -1,5 +1,6 @@
 package com.vortessence.weather.data.radar
 
+import com.vortessence.weather.ui.radar.DEFAULT_RADAR_ZOOM
 import com.vortessence.weather.ui.radar.formatRelativeRadarOffset
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -8,6 +9,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class RadarMathAndParsingTest {
 
@@ -357,5 +359,103 @@ class RadarMathAndParsingTest {
         assertTrue((enhancedNavy and 0xFF) < (enhancedMid and 0xFF))
         assertTrue((enhancedMid and 0xFF) < (enhancedAzure and 0xFF))
         assertEquals(brightAzure, enhancedAzure)
+    }
+
+    @Test
+    fun webMercator_adjacentVisibleTilesShareExactEdgesAcrossFractionalZooms() {
+        val testZooms = listOf(5.5, 6.0, 6.37, 7.0, 7.83, 8.42, 9.19, 10.0)
+        for (zoom in testZooms) {
+            val tiles = WebMercatorMath.computeVisibleTiles(
+                centerLat = 50.1109,
+                centerLon = 8.6821,
+                zoomFloat = zoom,
+                viewportWidthPx = 1080f,
+                viewportHeightPx = 2400f,
+                tileDisplaySizePx = 512.0,
+            )
+            assertTrue("Expected non-empty tiles at zoom $zoom", tiles.isNotEmpty())
+            val byCoord = tiles.associateBy { it.x to it.y }
+            for (tile in tiles) {
+                byCoord[(tile.x + 1) to tile.y]?.let { rightNeighbor ->
+                    assertEquals(
+                        "Horizontal edge mismatch at zoom $zoom for (${tile.x},${tile.y})",
+                        tile.screenRight,
+                        rightNeighbor.screenLeft,
+                        0f,
+                    )
+                    assertEquals(
+                        "Rounded horizontal seam gap/overlap at zoom $zoom",
+                        tile.screenRight.roundToInt(),
+                        rightNeighbor.screenLeft.roundToInt(),
+                    )
+                }
+                byCoord[tile.x to (tile.y + 1)]?.let { bottomNeighbor ->
+                    assertEquals(
+                        "Vertical edge mismatch at zoom $zoom for (${tile.x},${tile.y})",
+                        tile.screenBottom,
+                        bottomNeighbor.screenTop,
+                        0f,
+                    )
+                    assertEquals(
+                        "Rounded vertical seam gap/overlap at zoom $zoom",
+                        tile.screenBottom.roundToInt(),
+                        bottomNeighbor.screenTop.roundToInt(),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun webMercator_maxTileZoomEmitsWholeOverZoomedRadarTilesAlignedToBasemap() {
+        // Frankfurt (50.1109, 8.6821) sits just east of the z=7 x=66/67 seam at lon=8.4375
+        val basemapTiles = WebMercatorMath.computeVisibleTiles(
+            centerLat = 50.1109,
+            centerLon = 8.6821,
+            zoomFloat = 10.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 2400f,
+            tileDisplaySizePx = 512.0,
+        )
+        val radarTiles = WebMercatorMath.computeVisibleTiles(
+            centerLat = 50.1109,
+            centerLon = 8.6821,
+            zoomFloat = 10.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 2400f,
+            tileDisplaySizePx = 512.0,
+            maxTileZoom = WebMercatorMath.MAX_RADAR_TILE_ZOOM,
+        )
+
+        assertTrue(basemapTiles.all { it.z == 10 })
+        assertTrue(radarTiles.all { it.z == WebMercatorMath.MAX_RADAR_TILE_ZOOM })
+        assertTrue(
+            "Expected far fewer native radar tiles (${radarTiles.size}) than z=10 basemap tiles (${basemapTiles.size})",
+            radarTiles.size < basemapTiles.size,
+        )
+        // Each z=7 tile at z=10 with 512px display size spans exactly 8 * 512 = 4096px
+        assertTrue(radarTiles.all { it.drawSize == 4096f })
+
+        // Every basemap tile's bounds must fall inside its parent zoom-7 radar tile bounds
+        val radarByCoord = radarTiles.associateBy { it.x to it.y }
+        for (bt in basemapTiles) {
+            val parent = radarByCoord[(bt.x shr 3) to (bt.y shr 3)]
+            assertNotNull("Missing parent radar tile for (${bt.x},${bt.y})", parent)
+            assertTrue(bt.screenLeft >= parent!!.screenLeft - 0.5f)
+            assertTrue(bt.screenRight <= parent.screenRight + 0.5f)
+            assertTrue(bt.screenTop >= parent.screenTop - 0.5f)
+            assertTrue(bt.screenBottom <= parent.screenBottom + 0.5f)
+        }
+        // Adjacent zoom-7 radar tiles share exact edges with zero overlap
+        for (rt in radarTiles) {
+            radarByCoord[(rt.x + 1) to rt.y]?.let { rightNeighbor ->
+                assertEquals(rt.screenRight.roundToInt(), rightNeighbor.screenLeft.roundToInt())
+            }
+        }
+    }
+
+    @Test
+    fun defaultRadarZoom_matchesMaxZoom() {
+        assertEquals(WebMercatorMath.MAX_ZOOM.toDouble(), DEFAULT_RADAR_ZOOM, 0.0)
     }
 }

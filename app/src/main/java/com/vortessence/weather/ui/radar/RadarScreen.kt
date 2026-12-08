@@ -85,8 +85,6 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.milliseconds
 
-private const val DEFAULT_RADAR_ZOOM = 6.0
-
 /**
  * Full-screen interactive Rain Radar.
  * - Starts on the **static (non-moving)** latest observed radar frame by default.
@@ -179,14 +177,11 @@ fun RadarScreen(
                         viewportWidthPx = vp.width.toFloat(),
                         viewportHeightPx = vp.height.toFloat(),
                         tileDisplaySizePx = latestTileDisplaySizePx,
+                        maxTileZoom = WebMercatorMath.MAX_RADAR_TILE_ZOOM,
                     )
-                    val urls = tiles.asSequence()
-                        .map { t ->
-                            val src = WebMercatorMath.mapToRadarTileSource(t.z, t.x, t.y)
-                            RainViewerRadarClient.radarTileUrl(activeTimeline.host, nextFrame, src.zoom, src.x, src.y)
-                        }
-                        .distinct()
-                        .toList()
+                    val urls = tiles.map { t ->
+                        RainViewerRadarClient.radarTileUrl(activeTimeline.host, nextFrame, t.z, t.x, t.y)
+                    }
                     coroutineScope {
                         for (url in urls) {
                             if (tileCache.getCached(url, TileLayer.RADAR) == null) {

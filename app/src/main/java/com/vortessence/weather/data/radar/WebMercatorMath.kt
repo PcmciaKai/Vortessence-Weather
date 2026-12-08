@@ -39,6 +39,8 @@ object WebMercatorMath {
         val screenLeft: Float,
         val screenTop: Float,
         val drawSize: Float,
+        val screenRight: Float = screenLeft + drawSize,
+        val screenBottom: Float = screenTop + drawSize,
     )
 
     /**
@@ -221,6 +223,13 @@ object WebMercatorMath {
     /**
      * Computes all slippy tiles intersecting a viewport centered at ([centerLat], [centerLon])
      * with fractional [zoomFloat] and size [viewportWidthPx] x [viewportHeightPx].
+     *
+     * Adjacent tiles share exact boundary coordinates (`tile[x].screenRight == tile[x + 1].screenLeft`
+     * and `tile[y].screenBottom == tile[y + 1].screenTop`) so callers can round to abutting integer
+     * rects without gaps or double-blended overlaps.
+     *
+     * Pass [maxTileZoom] = [MAX_RADAR_TILE_ZOOM] to emit native over-zoomed radar tiles directly
+     * without slicing them into sub-tile crops.
      */
     fun computeVisibleTiles(
         centerLat: Double,
@@ -229,6 +238,7 @@ object WebMercatorMath {
         viewportWidthPx: Float,
         viewportHeightPx: Float,
         tileDisplaySizePx: Double = TILE_SIZE.toDouble(),
+        maxTileZoom: Int = MAX_ZOOM,
     ): List<VisibleTile> {
         if (viewportWidthPx <= 0f || viewportHeightPx <= 0f) return emptyList()
 
@@ -244,10 +254,12 @@ object WebMercatorMath {
         val safeLat = clamped.first
         val safeLon = clamped.second
         val clampedZoom = clamped.third
-        val tileZoom = floor(clampedZoom).toInt().coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val safeMaxTileZoom = maxTileZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val tileZoom = floor(clampedZoom).toInt().coerceIn(MIN_ZOOM, safeMaxTileZoom)
         val tileCount = 1 shl tileZoom
         val scaleFactor = 2.0.pow(clampedZoom - tileZoom)
-        val drawSize = (safeTilePx * scaleFactor).toFloat()
+        val drawSizeD = safeTilePx * scaleFactor
+        val drawSize = drawSizeD.toFloat()
 
         // World pixel position of the viewport center at discrete tileZoom, then scaled by scaleFactor
         val centerAtTileZ = latLonToWorldPixel(safeLat, safeLon, tileZoom.toDouble(), safeTilePx)
@@ -259,17 +271,19 @@ object WebMercatorMath {
         val rightScaledX = centerScaledX + (viewportWidthPx * 0.5)
         val bottomScaledY = centerScaledY + (viewportHeightPx * 0.5)
 
-        val minTileX = floor(leftScaledX / drawSize).toInt().coerceIn(0, tileCount - 1)
-        val maxTileX = floor(rightScaledX / drawSize).toInt().coerceIn(0, tileCount - 1)
-        val minTileY = floor(topScaledY / drawSize).toInt().coerceIn(0, tileCount - 1)
-        val maxTileY = floor(bottomScaledY / drawSize).toInt().coerceIn(0, tileCount - 1)
+        val minTileX = floor(leftScaledX / drawSizeD).toInt().coerceIn(0, tileCount - 1)
+        val maxTileX = floor(rightScaledX / drawSizeD).toInt().coerceIn(0, tileCount - 1)
+        val minTileY = floor(topScaledY / drawSizeD).toInt().coerceIn(0, tileCount - 1)
+        val maxTileY = floor(bottomScaledY / drawSizeD).toInt().coerceIn(0, tileCount - 1)
 
         val tiles = ArrayList<VisibleTile>((maxTileX - minTileX + 1) * (maxTileY - minTileY + 1))
         for (ty in minTileY..maxTileY) {
             if (!isValidTileY(ty, tileZoom)) continue
-            val screenTop = (ty * drawSize - topScaledY).toFloat()
+            val screenTop = (ty * drawSizeD - topScaledY).toFloat()
+            val screenBottom = ((ty + 1) * drawSizeD - topScaledY).toFloat()
             for (tx in minTileX..maxTileX) {
-                val screenLeft = (tx * drawSize - leftScaledX).toFloat()
+                val screenLeft = (tx * drawSizeD - leftScaledX).toFloat()
+                val screenRight = ((tx + 1) * drawSizeD - leftScaledX).toFloat()
                 tiles.add(
                     VisibleTile(
                         z = tileZoom,
@@ -278,6 +292,8 @@ object WebMercatorMath {
                         screenLeft = screenLeft,
                         screenTop = screenTop,
                         drawSize = drawSize,
+                        screenRight = screenRight,
+                        screenBottom = screenBottom,
                     ),
                 )
             }
