@@ -741,22 +741,15 @@ private fun HourlyChartCanvas(
                     ensembles[idx]?.let { yFor(it.weightedMean) } ?: Float.NaN
                 }
 
-                // Multi-provider variation / error band
+                // Multi-provider variation / error band smoothed with the same cubic Bézier as the line
                 val validIndices = ensembles.indices.filter { ensembles[it] != null }
                 val bandPath = if (validIndices.size >= 2 && validIndices.any { ensembles[it]!!.hasSpread }) {
-                    Path().apply {
-                        val first = validIndices.first()
-                        moveTo(xCoords[first], yFor(ensembles[first]!!.bandUpper(errorBandMode)))
-                        for (i in 1 until validIndices.size) {
-                            val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandUpper(errorBandMode)))
-                        }
-                        for (i in validIndices.lastIndex downTo 0) {
-                            val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandLower(errorBandMode)))
-                        }
-                        close()
-                    }
+                    buildSmoothBandPath(
+                        count = validIndices.size,
+                        xAt = { i -> xCoords[validIndices[i]] },
+                        upperYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandUpper(errorBandMode)) },
+                        lowerYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandLower(errorBandMode)) },
+                    )
                 } else {
                     null
                 }
@@ -766,10 +759,17 @@ private fun HourlyChartCanvas(
                 val secPath = if (dashedIndices.size >= 2) {
                     Path().apply {
                         val first = dashedIndices.first()
-                        moveTo(xCoords[first], yFor(secondaryValues[first]!!))
+                        var prevX = xCoords[first]
+                        var prevY = yFor(secondaryValues[first]!!)
+                        moveTo(prevX, prevY)
                         for (i in 1 until dashedIndices.size) {
                             val idx = dashedIndices[i]
-                            lineTo(xCoords[idx], yFor(secondaryValues[idx]!!))
+                            val x = xCoords[idx]
+                            val y = yFor(secondaryValues[idx]!!)
+                            val cx = (prevX + x) * 0.5f
+                            cubicTo(cx, prevY, cx, y, x, y)
+                            prevX = x
+                            prevY = y
                         }
                     }
                 } else {
@@ -1109,6 +1109,43 @@ internal fun ProviderSpreadStrip(
             }
         }
     }
+}
+
+/**
+ * Builds a closed variation/error band [Path] whose upper and lower envelopes use the same
+ * midpoint horizontal-tangent cubic Bézier segments as the primary line curves. Because the
+ * smoothstep interpolation is monotonic in `[0, 1]`, the band never overshoots its sample
+ * bounds and always encloses the corresponding smoothed central line.
+ */
+internal inline fun buildSmoothBandPath(
+    count: Int,
+    xAt: (Int) -> Float,
+    upperYAt: (Int) -> Float,
+    lowerYAt: (Int) -> Float,
+): Path = Path().apply {
+    if (count < 2) return@apply
+    var prevX = xAt(0)
+    var prevUpperY = upperYAt(0)
+    moveTo(prevX, prevUpperY)
+    for (i in 1 until count) {
+        val x = xAt(i)
+        val y = upperYAt(i)
+        val cx = (prevX + x) * 0.5f
+        cubicTo(cx, prevUpperY, cx, y, x, y)
+        prevX = x
+        prevUpperY = y
+    }
+    var prevLowerY = lowerYAt(count - 1)
+    lineTo(prevX, prevLowerY)
+    for (i in count - 2 downTo 0) {
+        val x = xAt(i)
+        val y = lowerYAt(i)
+        val cx = (prevX + x) * 0.5f
+        cubicTo(cx, prevLowerY, cx, y, x, y)
+        prevX = x
+        prevLowerY = y
+    }
+    close()
 }
 
 private val HOURLY_CHART_PAD_DP = 22.dp

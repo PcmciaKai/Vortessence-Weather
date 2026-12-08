@@ -624,21 +624,21 @@ private fun DailyChartCanvas(
                     }
 
                     val highBand = if ((count >= 2) && daily.any { it.temperatureMaxC.hasSpread }) {
-                        Path().apply {
-                            moveTo(xCoords[0], yFor(daily[0].temperatureMaxC.bandUpper(errorBandMode)))
-                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.bandUpper(errorBandMode)))
-                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMaxC.bandLower(errorBandMode)))
-                            close()
-                        }
+                        buildSmoothBandPath(
+                            count = count,
+                            xAt = { i -> xCoords[i] },
+                            upperYAt = { i -> yFor(daily[i].temperatureMaxC.bandUpper(errorBandMode)) },
+                            lowerYAt = { i -> yFor(daily[i].temperatureMaxC.bandLower(errorBandMode)) },
+                        )
                     } else null
 
                     val lowBand = if ((count >= 2) && daily.any { it.temperatureMinC.hasSpread }) {
-                        Path().apply {
-                            moveTo(xCoords[0], yFor(daily[0].temperatureMinC.bandUpper(errorBandMode)))
-                            for (i in 1 until count) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.bandUpper(errorBandMode)))
-                            for (i in count - 1 downTo 0) lineTo(xCoords[i], yFor(daily[i].temperatureMinC.bandLower(errorBandMode)))
-                            close()
-                        }
+                        buildSmoothBandPath(
+                            count = count,
+                            xAt = { i -> xCoords[i] },
+                            upperYAt = { i -> yFor(daily[i].temperatureMinC.bandUpper(errorBandMode)) },
+                            lowerYAt = { i -> yFor(daily[i].temperatureMinC.bandLower(errorBandMode)) },
+                        )
                     } else null
 
                     val highPath = if (count >= 2) {
@@ -814,29 +814,29 @@ private fun DailyChartCanvas(
 
                 val validIndices = ensembles.indices.filter { ensembles[it] != null }
                 val bandPath = if ((validIndices.size >= 2) && validIndices.any { ensembles[it]!!.hasSpread }) {
-                    Path().apply {
-                        val first = validIndices.first()
-                        moveTo(xCoords[first], yFor(ensembles[first]!!.bandUpper(errorBandMode)))
-                        for (i in 1 until validIndices.size) {
-                            val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandUpper(errorBandMode)))
-                        }
-                        for (i in validIndices.lastIndex downTo 0) {
-                            val idx = validIndices[i]
-                            lineTo(xCoords[idx], yFor(ensembles[idx]!!.bandLower(errorBandMode)))
-                        }
-                        close()
-                    }
+                    buildSmoothBandPath(
+                        count = validIndices.size,
+                        xAt = { i -> xCoords[validIndices[i]] },
+                        upperYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandUpper(errorBandMode)) },
+                        lowerYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandLower(errorBandMode)) },
+                    )
                 } else null
 
                 val dashedIndices = secondaryValues.indices.filter { secondaryValues[it] != null }
                 val secPath = if (dashedIndices.size >= 2) {
                     Path().apply {
                         val first = dashedIndices.first()
-                        moveTo(xCoords[first], yFor(secondaryValues[first]!!))
+                        var prevX = xCoords[first]
+                        var prevY = yFor(secondaryValues[first]!!)
+                        moveTo(prevX, prevY)
                         for (i in 1 until dashedIndices.size) {
                             val idx = dashedIndices[i]
-                            lineTo(xCoords[idx], yFor(secondaryValues[idx]!!))
+                            val x = xCoords[idx]
+                            val y = yFor(secondaryValues[idx]!!)
+                            val cx = (prevX + x) * 0.5f
+                            cubicTo(cx, prevY, cx, y, x, y)
+                            prevX = x
+                            prevY = y
                         }
                     }
                 } else null
