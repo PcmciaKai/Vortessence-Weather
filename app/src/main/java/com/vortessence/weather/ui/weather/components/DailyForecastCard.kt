@@ -31,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -58,6 +57,8 @@ import com.vortessence.weather.core.model.UnitPreferences
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private const val DAILY_WHISKER_MIN_MM = 0.1
 
 private val DailyCursorDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
 private val DailySecondaryDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
@@ -135,6 +136,12 @@ fun DailyForecastCard(
         when (activeTab) {
             DailyMetricTab.TEMPERATURE -> daily.any { it.temperatureMaxC.hasSpread || it.temperatureMinC.hasSpread }
             else -> daily.any { dailyEnsembleForTab(it, activeTab)?.hasSpread == true }
+        }
+    }
+    val hasPrecipAmountSpread = remember(daily, activeTab, errorBandMode) {
+        activeTab == DailyMetricTab.PRECIPITATION && daily.any { day ->
+            val mm = day.precipitationSumMm
+            mm != null && mm.hasSpread && mm.bandUpper(errorBandMode) > DAILY_WHISKER_MIN_MM
         }
     }
 
@@ -221,6 +228,7 @@ fun DailyForecastCard(
                 primaryColor = primaryColor,
                 secondaryColor = secondaryLineColor,
                 hasSpread = hasAnySpread,
+                hasPrecipAmountSpread = hasPrecipAmountSpread,
                 errorBandMode = errorBandMode,
                 hasGusts = daily.any { it.windGustMaxKmh != null },
                 secondaryContentColor = secondaryContentColor,
@@ -374,24 +382,48 @@ private fun DailyScrubbedReadout(
             }
         } else {
             val ensemble = dailyEnsembleForTab(day, tab)
-            if ((ensemble != null) && ensemble.hasSpread) {
+            val precipAmountEnsemble = if (tab == DailyMetricTab.PRECIPITATION) day.precipitationSumMm else null
+            val showPrimarySpread = (ensemble != null) && ensemble.hasSpread
+            val showAmountSpread = (precipAmountEnsemble != null) &&
+                precipAmountEnsemble.hasSpread &&
+                (precipAmountEnsemble.bandUpper(errorBandMode) > DAILY_WHISKER_MIN_MM)
+            if (showPrimarySpread || showAmountSpread) {
                 val spreadTitle = when (errorBandMode) {
                     ErrorBandMode.MIN_MAX -> "Range"
                     ErrorBandMode.STANDARD_DEVIATION -> "±1σ"
                 }
-                val low = ensemble.bandLower(errorBandMode)
-                val high = ensemble.bandUpper(errorBandMode)
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = spreadTitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryContentColor,
                     )
-                    Text(
-                        text = "${formatDailyTabValue(low, tab, units, locale)} – ${formatDailyTabValue(high, tab, units, locale)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = contentColor,
-                    )
+                    if (showPrimarySpread) {
+                        val low = ensemble.bandLower(errorBandMode)
+                        val high = ensemble.bandUpper(errorBandMode)
+                        Text(
+                            text = "${formatDailyTabValue(low, tab, units, locale)} – ${formatDailyTabValue(high, tab, units, locale)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = contentColor,
+                        )
+                    }
+                    if (showAmountSpread) {
+                        val lowMm = UnitFormatter.formatPrecipitation(
+                            precipAmountEnsemble.bandLower(errorBandMode),
+                            units.precipitation,
+                            locale,
+                        )
+                        val highMm = UnitFormatter.formatPrecipitation(
+                            precipAmountEnsemble.bandUpper(errorBandMode),
+                            units.precipitation,
+                            locale,
+                        )
+                        Text(
+                            text = "$lowMm – $highMm",
+                            style = if (showPrimarySpread) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                            color = if (showPrimarySpread) secondaryContentColor else contentColor,
+                        )
+                    }
                 }
             }
         }
@@ -406,6 +438,7 @@ private fun DailyGraphLegendRow(
     primaryColor: Color,
     secondaryColor: Color,
     hasSpread: Boolean,
+    hasPrecipAmountSpread: Boolean,
     errorBandMode: ErrorBandMode,
     hasGusts: Boolean,
     secondaryContentColor: Color,
@@ -442,6 +475,13 @@ private fun DailyGraphLegendRow(
                 ErrorBandMode.STANDARD_DEVIATION -> "±1σ band"
             }
             LegendBandItem(bandLabel, primaryColor.copy(alpha = 0.28f), labelColor = secondaryContentColor)
+        }
+        if (hasPrecipAmountSpread) {
+            val whiskerLabel = when (errorBandMode) {
+                ErrorBandMode.MIN_MAX -> "Total range"
+                ErrorBandMode.STANDARD_DEVIATION -> "Total ±1σ"
+            }
+            LegendWhiskerItem(whiskerLabel, primaryColor.copy(alpha = 0.78f), labelColor = secondaryContentColor)
         }
     }
 }
@@ -796,18 +836,21 @@ private fun DailyChartCanvas(
                 val colW = size.width / count.coerceAtLeast(1).toFloat()
                 val barWidth = (colW * 0.42f).coerceIn(6f, 24f)
                 val barCorner = CornerRadius(barWidth * 0.4f, barWidth * 0.4f)
-                val precipBarHeights = if (tab == DailyMetricTab.PRECIPITATION) {
+                val precipBars = if (tab == DailyMetricTab.PRECIPITATION) {
                     val maxMm = daily.asSequence()
-                        .mapNotNull { it.precipitationSumMm?.weightedMean }
-                        .maxOrNull()?.coerceAtLeast(5.0) ?: 5.0
-                    FloatArray(count) { idx ->
-                        val mm = daily[idx].precipitationSumMm?.weightedMean?.coerceAtLeast(0.0) ?: 0.0
-                        if (mm > 0.05) {
-                            ((mm / maxMm).coerceIn(0.0, 1.0) * axisH * 0.78).toFloat().coerceAtLeast(5f)
-                        } else {
-                            0f
-                        }
-                    }
+                        .mapNotNull { it.precipitationSumMm }
+                        .maxOfOrNull { maxOf(it.weightedMean, it.bandUpper(errorBandMode)) }
+                        ?.coerceAtLeast(5.0) ?: 5.0
+                    buildCachedPrecipBars(
+                        count = count,
+                        maxMm = maxMm,
+                        maxBarPx = axisH * 0.78f,
+                        minBarPx = 5f,
+                        barMinMm = 0.05,
+                        whiskerMinUpperMm = DAILY_WHISKER_MIN_MM,
+                        errorBandMode = errorBandMode,
+                        ensembleAt = { idx -> daily[idx].precipitationSumMm },
+                    )
                 } else {
                     null
                 }
@@ -936,6 +979,8 @@ private fun DailyChartCanvas(
                 val dotCenterHighlight = indicatorColor.copy(alpha = 0.85f)
                 val barSelectedColor = primaryColor.copy(alpha = 0.68f)
                 val barNormalColor = primaryColor.copy(alpha = 0.34f)
+                val whiskerNormalColor = primaryColor.copy(alpha = 0.78f)
+                val whiskerSelectedColor = indicatorColor.copy(alpha = 0.92f)
 
                 onDrawBehind {
                     val activeIdx = latestSelectedIndex.value.coerceIn(0, count - 1)
@@ -952,19 +997,19 @@ private fun DailyChartCanvas(
                         pathEffect = DailyCursorDashEffect,
                     )
 
-                    if (precipBarHeights != null) {
-                        for (idx in precipBarHeights.indices) {
-                            val barH = precipBarHeights[idx]
-                            if (barH > 0f) {
-                                val cx = xCoords[idx]
-                                drawRoundRect(
-                                    color = if (idx == activeIdx) barSelectedColor else barNormalColor,
-                                    topLeft = Offset(cx - barWidth * 0.5f, axisBottomY - barH),
-                                    size = Size(barWidth, barH),
-                                    cornerRadius = barCorner,
-                                )
-                            }
-                        }
+                    if (precipBars != null) {
+                        drawPrecipBarsAndWhiskers(
+                            bars = precipBars,
+                            xCoords = xCoords,
+                            axisBottomY = axisBottomY,
+                            barWidth = barWidth,
+                            barCorner = barCorner,
+                            activeIndex = activeIdx,
+                            barNormalColor = barNormalColor,
+                            barSelectedColor = barSelectedColor,
+                            whiskerNormalColor = whiskerNormalColor,
+                            whiskerSelectedColor = whiskerSelectedColor,
+                        )
                     }
 
                     if (bandPath != null) drawPath(bandPath, bandColor)
