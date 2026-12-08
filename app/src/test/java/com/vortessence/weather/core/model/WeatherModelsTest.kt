@@ -161,4 +161,57 @@ class WeatherModelsTest {
         assertEquals(12.0 - expectedSigma, decodedEnsemble.bandLower(ErrorBandMode.STANDARD_DEVIATION), 0.001)
         assertEquals(12.0 + expectedSigma, decodedEnsemble.bandUpper(ErrorBandMode.STANDARD_DEVIATION), 0.001)
     }
+
+    @Test
+    fun ensembleValueHandlesInvertedBoundsAndNonFiniteEntriesWithoutThrowing() {
+        val inverted = EnsembleValue(
+            weightedMean = 10.0,
+            min = 12.0,
+            max = 8.0,
+            byProvider = mapOf(
+                WeatherProviderId.MET_NORWAY to 8.0,
+                WeatherProviderId.BRIGHT_SKY_DWD to 12.0,
+            ),
+            stdDev = 2.0,
+        )
+        assertEquals(10.0, inverted.bandLower(ErrorBandMode.STANDARD_DEVIATION), 0.0)
+        assertEquals(10.0, inverted.bandUpper(ErrorBandMode.STANDARD_DEVIATION), 0.0)
+
+        val withNonFiniteProviders = EnsembleValue(
+            weightedMean = 12.0,
+            min = 10.0,
+            max = 14.0,
+            byProvider = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 10.0,
+                WeatherProviderId.OPEN_METEO_GFS to Double.NaN,
+                WeatherProviderId.OPEN_METEO_UKMO to Double.POSITIVE_INFINITY,
+                WeatherProviderId.MET_NORWAY to 14.0,
+            ),
+        )
+        assertEquals(2.0, withNonFiniteProviders.resolvedStdDev, 0.001)
+        assertEquals(10.0, withNonFiniteProviders.bandLower(ErrorBandMode.STANDARD_DEVIATION), 0.001)
+        assertEquals(14.0, withNonFiniteProviders.bandUpper(ErrorBandMode.STANDARD_DEVIATION), 0.001)
+
+        val singleFiniteProvider = EnsembleValue(
+            weightedMean = 10.0,
+            min = 10.0,
+            max = 10.0,
+            byProvider = mapOf(
+                WeatherProviderId.OPEN_METEO_ECMWF to 10.0,
+                WeatherProviderId.OPEN_METEO_GFS to Double.NaN,
+            ),
+        )
+        assertEquals(0.0, singleFiniteProvider.resolvedStdDev, 0.0)
+        assertFalse(
+            EnsembleValue(
+                weightedMean = 10.0,
+                min = Double.NEGATIVE_INFINITY,
+                max = 12.0,
+                byProvider = mapOf(
+                    WeatherProviderId.MET_NORWAY to 10.0,
+                    WeatherProviderId.BRIGHT_SKY_DWD to 12.0,
+                ),
+            ).hasSpread,
+        )
+    }
 }

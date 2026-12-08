@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.vortessence.weather.core.model.EnsembleValue
 import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.HourlyPoint
+import com.vortessence.weather.core.model.PrecipitationUnit
 import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.WeatherProviderId
@@ -225,6 +227,30 @@ fun HourlyEnsembleGraphCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            val precipMaxMm = remember(visiblePoints, selectedTab, errorBandMode) {
+                if (selectedTab == HourlyMetricTab.PRECIPITATION) {
+                    computePrecipMaxMm(
+                        ensembles = visiblePoints.asSequence().map { it.precipitationMm },
+                        errorBandMode = errorBandMode,
+                        minFloorMm = HOURLY_PRECIP_MIN_MAX_MM,
+                    )
+                } else {
+                    HOURLY_PRECIP_MIN_MAX_MM
+                }
+            }
+            val reserveAmountSpreadLine = remember(visiblePoints, selectedTab, errorBandMode, units.precipitation, locale) {
+                selectedTab == HourlyMetricTab.PRECIPITATION && visiblePoints.any { pt ->
+                    pt.precipitationProbabilityPercent?.hasSpread == true &&
+                        formatPrecipSpreadRange(
+                            ensemble = pt.precipitationMm,
+                            errorBandMode = errorBandMode,
+                            minUpperMm = HOURLY_WHISKER_MIN_MM,
+                            unit = units.precipitation,
+                            locale = locale,
+                        ) != null
+                }
+            }
+
             // Live scrubbed scientific readout
             HourlyScrubbedReadout(
                 point = selectedPoint,
@@ -235,6 +261,7 @@ fun HourlyEnsembleGraphCard(
                 locale = locale,
                 units = units,
                 errorBandMode = errorBandMode,
+                reserveAmountSpreadLine = reserveAmountSpreadLine,
                 contentColor = contentColor,
                 secondaryContentColor = secondaryContentColor,
             )
@@ -251,10 +278,14 @@ fun HourlyEnsembleGraphCard(
             val hasAnySpread = remember(visiblePoints, selectedTab) {
                 visiblePoints.any { ensembleForTab(it, selectedTab)?.hasSpread == true }
             }
-            val hasPrecipAmountSpread = remember(visiblePoints, selectedTab, errorBandMode) {
+            val hasPrecipAmountSpread = remember(visiblePoints, selectedTab, errorBandMode, precipMaxMm) {
                 selectedTab == HourlyMetricTab.PRECIPITATION && visiblePoints.any { pt ->
-                    val mm = pt.precipitationMm
-                    mm != null && mm.hasSpread && mm.bandUpper(errorBandMode) > HOURLY_WHISKER_MIN_MM
+                    hasVisiblePrecipWhisker(
+                        ev = pt.precipitationMm,
+                        errorBandMode = errorBandMode,
+                        minUpperMm = HOURLY_WHISKER_MIN_MM,
+                        maxMm = precipMaxMm,
+                    )
                 }
             }
 
@@ -308,7 +339,7 @@ fun HourlyEnsembleGraphCard(
                 Spacer(modifier = Modifier.height(10.dp))
                 ProviderSpreadStrip(
                     ensemble = activeEnsemble,
-                    formatValue = { value -> formatTabValue(value, selectedTab, units) },
+                    formatValue = { value -> formatTabValue(value, selectedTab, units, locale) },
                     contentColor = contentColor,
                     secondaryContentColor = secondaryContentColor,
                 )
@@ -525,6 +556,7 @@ private fun HourlyScrubbedReadout(
     locale: Locale,
     units: UnitPreferences,
     errorBandMode: ErrorBandMode,
+    reserveAmountSpreadLine: Boolean,
     contentColor: Color,
     secondaryContentColor: Color,
 ) {
@@ -560,30 +592,36 @@ private fun HourlyScrubbedReadout(
                 )
                 val primaryText = when (tab) {
                     HourlyMetricTab.TEMPERATURE -> {
-                        val temp = UnitFormatter.formatTemperature(point.temperatureC.weightedMean, units.temperature, includeUnit = true, decimals = 1)
+                        val temp = UnitFormatter.formatTemperature(
+                            point.temperatureC.weightedMean,
+                            units.temperature,
+                            includeUnit = true,
+                            decimals = 1,
+                            locale = locale,
+                        )
                         val feels = point.apparentTemperatureC?.let {
-                            " • Feels ${UnitFormatter.formatTemperature(it.weightedMean, units.temperature)}"
+                            " • Feels ${UnitFormatter.formatTemperature(it.weightedMean, units.temperature, locale = locale)}"
                         }.orEmpty()
                         "$temp$feels"
                     }
                     HourlyMetricTab.PRECIPITATION -> {
                         val prob = point.precipitationProbabilityPercent?.weightedMean?.roundToInt()?.let { "$it%" } ?: "--%"
                         val amount = point.precipitationMm?.let {
-                            UnitFormatter.formatPrecipitation(it.weightedMean, units.precipitation)
+                            UnitFormatter.formatPrecipitation(it.weightedMean, units.precipitation, locale)
                         } ?: "0 ${units.precipitation.symbol}"
                         "$prob • $amount"
                     }
                     HourlyMetricTab.WIND -> {
-                        val spd = point.windSpeedKmh?.let { UnitFormatter.formatWindSpeed(it.weightedMean, units.windSpeed) } ?: "--"
+                        val spd = point.windSpeedKmh?.let { UnitFormatter.formatWindSpeed(it.weightedMean, units.windSpeed, locale = locale) } ?: "--"
                         val dir = UnitFormatter.formatWindCardinal(point.windDirectionDeg)
                         val gust = point.windGustKmh?.let {
-                            " • Gusts ${UnitFormatter.formatWindSpeed(it.weightedMean, units.windSpeed)}"
+                            " • Gusts ${UnitFormatter.formatWindSpeed(it.weightedMean, units.windSpeed, locale = locale)}"
                         }.orEmpty()
                         "$spd $dir$gust"
                     }
                     HourlyMetricTab.PRESSURE -> {
                         point.surfacePressureHpa?.let {
-                            UnitFormatter.formatPressure(it.weightedMean, units.pressure)
+                            UnitFormatter.formatPressure(it.weightedMean, units.pressure, locale)
                         } ?: "--"
                     }
                 }
@@ -592,6 +630,8 @@ private fun HourlyScrubbedReadout(
                     style = MaterialTheme.typography.titleMedium,
                     color = contentColor,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -599,44 +639,64 @@ private fun HourlyScrubbedReadout(
         val ensemble = ensembleForTab(point, tab)
         val precipAmountEnsemble = if (tab == HourlyMetricTab.PRECIPITATION) point.precipitationMm else null
         val showPrimarySpread = ensemble != null && ensemble.hasSpread
-        val showAmountSpread = precipAmountEnsemble != null &&
-            precipAmountEnsemble.hasSpread &&
-            precipAmountEnsemble.bandUpper(errorBandMode) > HOURLY_WHISKER_MIN_MM
-        if (showPrimarySpread || showAmountSpread) {
+        val amountRangeText = if (tab == HourlyMetricTab.PRECIPITATION) {
+            formatPrecipSpreadRange(
+                ensemble = precipAmountEnsemble,
+                errorBandMode = errorBandMode,
+                minUpperMm = HOURLY_WHISKER_MIN_MM,
+                unit = units.precipitation,
+                locale = locale,
+            )
+        } else {
+            null
+        }
+        val hasAnySpreadLine = showPrimarySpread || amountRangeText != null
+        if (hasAnySpreadLine || reserveAmountSpreadLine) {
             val spreadTitle = when (errorBandMode) {
                 ErrorBandMode.MIN_MAX -> "Range"
                 ErrorBandMode.STANDARD_DEVIATION -> "±1σ"
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = spreadTitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = secondaryContentColor,
-                )
+                if (hasAnySpreadLine) {
+                    Text(
+                        text = spreadTitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryContentColor,
+                    )
+                } else {
+                    Text(
+                        text = "",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
                 if (showPrimarySpread) {
                     val low = ensemble.bandLower(errorBandMode)
                     val high = ensemble.bandUpper(errorBandMode)
                     Text(
-                        text = "${formatTabValue(low, tab, units)} – ${formatTabValue(high, tab, units)}",
+                        text = "${formatTabValue(low, tab, units, locale)} – ${formatTabValue(high, tab, units, locale)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = contentColor,
                     )
-                }
-                if (showAmountSpread) {
-                    val lowMm = UnitFormatter.formatPrecipitation(
-                        precipAmountEnsemble.bandLower(errorBandMode),
-                        units.precipitation,
-                        locale,
-                    )
-                    val highMm = UnitFormatter.formatPrecipitation(
-                        precipAmountEnsemble.bandUpper(errorBandMode),
-                        units.precipitation,
-                        locale,
-                    )
+                } else if (reserveAmountSpreadLine && amountRangeText == null) {
                     Text(
-                        text = "$lowMm – $highMm",
+                        text = "",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+                if (amountRangeText != null) {
+                    Text(
+                        text = amountRangeText,
                         style = if (showPrimarySpread) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                         color = if (showPrimarySpread) secondaryContentColor else contentColor,
+                    )
+                }
+                if (reserveAmountSpreadLine && !(showPrimarySpread && amountRangeText != null)) {
+                    Text(
+                        text = "",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
             }
@@ -700,10 +760,12 @@ private fun HourlyChartCanvas(
             if (ev != null) {
                 val bandLo = ev.bandLower(errorBandMode)
                 val bandHi = ev.bandUpper(errorBandMode)
-                if (bandLo < lo) lo = bandLo
-                if (bandHi > hi) hi = bandHi
-                if (ev.weightedMean < lo) lo = ev.weightedMean
-                if (ev.weightedMean > hi) hi = ev.weightedMean
+                if (bandLo.isFinite() && bandLo < lo) lo = bandLo
+                if (bandHi.isFinite() && bandHi > hi) hi = bandHi
+                if (ev.weightedMean.isFinite()) {
+                    if (ev.weightedMean < lo) lo = ev.weightedMean
+                    if (ev.weightedMean > hi) hi = ev.weightedMean
+                }
             }
             val sv = secondaryValues[i]
             if ((sv != null) && sv.isFinite()) {
@@ -722,12 +784,13 @@ private fun HourlyChartCanvas(
             }
         }
         val maxMm = if (tab == HourlyMetricTab.PRECIPITATION) {
-            points.asSequence()
-                .mapNotNull { it.precipitationMm }
-                .maxOfOrNull { maxOf(it.weightedMean, it.bandUpper(errorBandMode)) }
-                ?.coerceAtLeast(2.0) ?: 2.0
+            computePrecipMaxMm(
+                ensembles = points.asSequence().map { it.precipitationMm },
+                errorBandMode = errorBandMode,
+                minFloorMm = HOURLY_PRECIP_MIN_MAX_MM,
+            )
         } else {
-            2.0
+            HOURLY_PRECIP_MIN_MAX_MM
         }
         Triple(ensembles, secondaryValues, Triple(bounds.first, bounds.second, maxMm))
     }
@@ -804,20 +867,24 @@ private fun HourlyChartCanvas(
                 }
 
                 // Multi-provider variation / error band smoothed with the same cubic Bézier as the line
-                val validIndices = ensembles.indices.filter { ensembles[it] != null }
-                val bandPath = if (validIndices.size >= 2 && validIndices.any { ensembles[it]!!.hasSpread }) {
+                val validIndices = ensembles.indices.filter { ensembles[it]?.weightedMean?.isFinite() == true }
+                val bandIndices = validIndices.filter { idx ->
+                    val ev = ensembles[idx]!!
+                    ev.bandLower(errorBandMode).isFinite() && ev.bandUpper(errorBandMode).isFinite()
+                }
+                val bandPath = if (bandIndices.size >= 2 && bandIndices.any { ensembles[it]!!.hasSpread }) {
                     buildSmoothBandPath(
-                        count = validIndices.size,
-                        xAt = { i -> xCoords[validIndices[i]] },
-                        upperYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandUpper(errorBandMode)) },
-                        lowerYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandLower(errorBandMode)) },
+                        count = bandIndices.size,
+                        xAt = { i -> xCoords[bandIndices[i]] },
+                        upperYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandUpper(errorBandMode)) },
+                        lowerYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandLower(errorBandMode)) },
                     )
                 } else {
                     null
                 }
 
                 // Dashed secondary line (Feels-like temperature or Wind gusts)
-                val dashedIndices = secondaryValues.indices.filter { secondaryValues[it] != null }
+                val dashedIndices = secondaryValues.indices.filter { secondaryValues[it]?.isFinite() == true }
                 val secPath = if (dashedIndices.size >= 2) {
                     Path().apply {
                         val first = dashedIndices.first()
@@ -1222,6 +1289,64 @@ internal class CachedPrecipBars(
     fun hasWhisker(index: Int): Boolean = whiskerHighHeights[index] >= 0f
 }
 
+private const val PRECIP_WHISKER_MIN_SPAN_MM = 1e-4
+private const val PRECIP_WHISKER_MIN_FRACTION = 0.012
+private const val HOURLY_PRECIP_MIN_MAX_MM = 2.0
+
+internal fun computePrecipMaxMm(
+    ensembles: Sequence<EnsembleValue?>,
+    errorBandMode: ErrorBandMode,
+    minFloorMm: Double,
+): Double {
+    var peak = if (minFloorMm.isFinite() && minFloorMm > 0.0) minFloorMm else 1.0
+    for (ev in ensembles) {
+        if (ev == null) continue
+        val median = ev.weightedMean
+        if (median.isFinite() && median > peak) peak = median
+        val upper = ev.bandUpper(errorBandMode)
+        if (upper.isFinite() && upper > peak) peak = upper
+    }
+    return peak
+}
+
+internal fun hasVisiblePrecipWhisker(
+    ev: EnsembleValue?,
+    errorBandMode: ErrorBandMode,
+    minUpperMm: Double,
+    maxMm: Double,
+): Boolean {
+    if (ev == null || !ev.hasSpread) return false
+    val lowerRaw = ev.bandLower(errorBandMode)
+    val upperRaw = ev.bandUpper(errorBandMode)
+    if (!lowerRaw.isFinite() || !upperRaw.isFinite()) return false
+    val lowerMm = lowerRaw.coerceAtLeast(0.0)
+    val upperMm = upperRaw.coerceAtLeast(0.0)
+    val span = upperMm - lowerMm
+    if (upperMm <= minUpperMm || span <= PRECIP_WHISKER_MIN_SPAN_MM) return false
+    val safeMaxMm = if (maxMm.isFinite()) maxMm.coerceAtLeast(1e-6) else return false
+    return (span / safeMaxMm) >= PRECIP_WHISKER_MIN_FRACTION
+}
+
+internal fun formatPrecipSpreadRange(
+    ensemble: EnsembleValue?,
+    errorBandMode: ErrorBandMode,
+    minUpperMm: Double,
+    unit: PrecipitationUnit,
+    locale: Locale,
+): String? {
+    if (ensemble == null || !ensemble.hasSpread) return null
+    val lowerRaw = ensemble.bandLower(errorBandMode)
+    val upperRaw = ensemble.bandUpper(errorBandMode)
+    if (!lowerRaw.isFinite() || !upperRaw.isFinite()) return null
+    val lowerMm = lowerRaw.coerceAtLeast(0.0)
+    val upperMm = upperRaw.coerceAtLeast(0.0)
+    if (upperMm <= minUpperMm || upperMm - lowerMm <= PRECIP_WHISKER_MIN_SPAN_MM) return null
+    val lowStr = UnitFormatter.formatPrecipitation(lowerMm, unit, locale)
+    val highStr = UnitFormatter.formatPrecipitation(upperMm, unit, locale)
+    if (lowStr == highStr) return null
+    return "$lowStr – $highStr"
+}
+
 internal inline fun buildCachedPrecipBars(
     count: Int,
     maxMm: Double,
@@ -1235,10 +1360,10 @@ internal inline fun buildCachedPrecipBars(
     val medianHeights = FloatArray(count)
     val whiskerLowHeights = FloatArray(count) { -1f }
     val whiskerHighHeights = FloatArray(count) { -1f }
-    val safeMaxMm = maxMm.coerceAtLeast(1e-6)
+    val safeMaxMm = if (maxMm.isFinite()) maxMm.coerceAtLeast(1e-6) else 1.0
     for (idx in 0 until count) {
         val ev = ensembleAt(idx) ?: continue
-        val medianMm = ev.weightedMean.coerceAtLeast(0.0)
+        val medianMm = if (ev.weightedMean.isFinite()) ev.weightedMean.coerceAtLeast(0.0) else 0.0
         val barH = if (medianMm > barMinMm) {
             ((medianMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat().coerceAtLeast(minBarPx)
         } else {
@@ -1246,22 +1371,16 @@ internal inline fun buildCachedPrecipBars(
         }
         medianHeights[idx] = barH
 
-        if (ev.hasSpread) {
+        if (hasVisiblePrecipWhisker(ev, errorBandMode, whiskerMinUpperMm, safeMaxMm)) {
             val upperMm = ev.bandUpper(errorBandMode).coerceAtLeast(0.0)
             val lowerMm = ev.bandLower(errorBandMode).coerceAtLeast(0.0)
-            if (upperMm > whiskerMinUpperMm && upperMm - lowerMm > 1e-4) {
-                val rawLowerH = ((lowerMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat()
-                val rawUpperH = ((upperMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat()
-                val clampedLow = if (barH > 0f) rawLowerH.coerceAtMost(barH) else 0f
-                val clampedHigh = if (barH > 0f) {
-                    rawUpperH.coerceAtLeast(barH)
-                } else {
-                    rawUpperH.coerceAtLeast(minBarPx)
-                }
-                if (clampedHigh - clampedLow >= 2f) {
-                    whiskerLowHeights[idx] = clampedLow
-                    whiskerHighHeights[idx] = clampedHigh
-                }
+            val rawLowerH = ((lowerMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat()
+            val rawUpperH = ((upperMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat()
+            val clampedLow = if (barH > 0f) rawLowerH.coerceAtMost(barH) else 0f
+            val clampedHigh = if (barH > 0f) rawUpperH.coerceAtLeast(barH) else rawUpperH
+            if (clampedHigh > clampedLow) {
+                whiskerLowHeights[idx] = clampedLow
+                whiskerHighHeights[idx] = clampedHigh
             }
         }
     }
@@ -1361,11 +1480,16 @@ private fun ensembleForTab(point: HourlyPoint, tab: HourlyMetricTab): EnsembleVa
     HourlyMetricTab.PRESSURE -> point.surfacePressureHpa
 }
 
-private fun formatTabValue(value: Double, tab: HourlyMetricTab, units: UnitPreferences): String = when (tab) {
-    HourlyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature, decimals = 1)
+private fun formatTabValue(
+    value: Double,
+    tab: HourlyMetricTab,
+    units: UnitPreferences,
+    locale: Locale,
+): String = when (tab) {
+    HourlyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature, decimals = 1, locale = locale)
     HourlyMetricTab.PRECIPITATION -> "${value.roundToInt()}%"
-    HourlyMetricTab.WIND -> UnitFormatter.formatWindSpeed(value, units.windSpeed)
-    HourlyMetricTab.PRESSURE -> UnitFormatter.formatPressure(value, units.pressure)
+    HourlyMetricTab.WIND -> UnitFormatter.formatWindSpeed(value, units.windSpeed, locale = locale)
+    HourlyMetricTab.PRESSURE -> UnitFormatter.formatPressure(value, units.pressure, locale)
 }
 
 private fun formatCompactGraphValue(value: Double, tab: HourlyMetricTab, units: UnitPreferences): String = when (tab) {

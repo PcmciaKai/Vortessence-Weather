@@ -283,21 +283,31 @@ data class EnsembleValue(
     val stdDev: Double? = null,
 ) {
     val hasSpread: Boolean
-        get() = byProvider.size > 1 && abs(max - min) > 1e-6
+        get() = byProvider.size > 1 && min.isFinite() && max.isFinite() && abs(max - min) > 1e-6
 
     val resolvedStdDev: Double
         get() {
             val stored = stdDev
             if (stored != null && stored.isFinite() && stored >= 0.0) return stored
             if (byProvider.size <= 1) return 0.0
-            val values = byProvider.values
-            val mean = values.average()
-            var sumSq = 0.0
-            for (v in values) {
-                val delta = v - mean
-                sumSq += delta * delta
+            var sum = 0.0
+            var count = 0
+            for (v in byProvider.values) {
+                if (v.isFinite()) {
+                    sum += v
+                    count++
+                }
             }
-            return sqrt((sumSq / values.size).coerceAtLeast(0.0))
+            if (count <= 1) return 0.0
+            val mean = sum / count
+            var sumSq = 0.0
+            for (v in byProvider.values) {
+                if (v.isFinite()) {
+                    val delta = v - mean
+                    sumSq += delta * delta
+                }
+            }
+            return sqrt((sumSq / count).coerceAtLeast(0.0))
         }
 
     /**
@@ -307,7 +317,16 @@ data class EnsembleValue(
      */
     fun bandLower(mode: ErrorBandMode): Double = when (mode) {
         ErrorBandMode.MIN_MAX -> min
-        ErrorBandMode.STANDARD_DEVIATION -> (weightedMean - resolvedStdDev).coerceIn(min, weightedMean)
+        ErrorBandMode.STANDARD_DEVIATION -> {
+            if (!weightedMean.isFinite()) {
+                min
+            } else {
+                val lowBound = if (min.isFinite()) minOf(min, weightedMean) else weightedMean
+                val sigma = resolvedStdDev.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                val raw = weightedMean - sigma
+                if (raw.isFinite()) raw.coerceIn(lowBound, weightedMean) else lowBound
+            }
+        }
     }
 
     /**
@@ -317,7 +336,16 @@ data class EnsembleValue(
      */
     fun bandUpper(mode: ErrorBandMode): Double = when (mode) {
         ErrorBandMode.MIN_MAX -> max
-        ErrorBandMode.STANDARD_DEVIATION -> (weightedMean + resolvedStdDev).coerceIn(weightedMean, max)
+        ErrorBandMode.STANDARD_DEVIATION -> {
+            if (!weightedMean.isFinite()) {
+                max
+            } else {
+                val highBound = if (max.isFinite()) maxOf(weightedMean, max) else weightedMean
+                val sigma = resolvedStdDev.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                val raw = weightedMean + sigma
+                if (raw.isFinite()) raw.coerceIn(weightedMean, highBound) else highBound
+            }
+        }
     }
 
     companion object {

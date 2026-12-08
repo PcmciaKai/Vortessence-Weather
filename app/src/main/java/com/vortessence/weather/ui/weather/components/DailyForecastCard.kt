@@ -41,6 +41,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -59,6 +60,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val DAILY_WHISKER_MIN_MM = 0.1
+private const val DAILY_PRECIP_MIN_MAX_MM = 5.0
 
 private val DailyCursorDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
 private val DailySecondaryDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
@@ -138,10 +140,37 @@ fun DailyForecastCard(
             else -> daily.any { dailyEnsembleForTab(it, activeTab)?.hasSpread == true }
         }
     }
-    val hasPrecipAmountSpread = remember(daily, activeTab, errorBandMode) {
+    val precipMaxMm = remember(daily, activeTab, errorBandMode) {
+        if (activeTab == DailyMetricTab.PRECIPITATION) {
+            computePrecipMaxMm(
+                ensembles = daily.asSequence().map { it.precipitationSumMm },
+                errorBandMode = errorBandMode,
+                minFloorMm = DAILY_PRECIP_MIN_MAX_MM,
+            )
+        } else {
+            DAILY_PRECIP_MIN_MAX_MM
+        }
+    }
+    val hasPrecipAmountSpread = remember(daily, activeTab, errorBandMode, precipMaxMm) {
         activeTab == DailyMetricTab.PRECIPITATION && daily.any { day ->
-            val mm = day.precipitationSumMm
-            mm != null && mm.hasSpread && mm.bandUpper(errorBandMode) > DAILY_WHISKER_MIN_MM
+            hasVisiblePrecipWhisker(
+                ev = day.precipitationSumMm,
+                errorBandMode = errorBandMode,
+                minUpperMm = DAILY_WHISKER_MIN_MM,
+                maxMm = precipMaxMm,
+            )
+        }
+    }
+    val reserveAmountSpreadLine = remember(daily, activeTab, errorBandMode, units.precipitation, locale) {
+        activeTab == DailyMetricTab.PRECIPITATION && daily.any { day ->
+            day.precipitationProbabilityMaxPercent?.hasSpread == true &&
+                formatPrecipSpreadRange(
+                    ensemble = day.precipitationSumMm,
+                    errorBandMode = errorBandMode,
+                    minUpperMm = DAILY_WHISKER_MIN_MM,
+                    unit = units.precipitation,
+                    locale = locale,
+                ) != null
         }
     }
 
@@ -214,6 +243,7 @@ fun DailyForecastCard(
                 locale = locale,
                 units = units,
                 errorBandMode = errorBandMode,
+                reserveAmountSpreadLine = reserveAmountSpreadLine,
                 contentColor = contentColor,
                 secondaryContentColor = secondaryContentColor,
             )
@@ -289,6 +319,7 @@ private fun DailyScrubbedReadout(
     locale: Locale,
     units: UnitPreferences,
     errorBandMode: ErrorBandMode,
+    reserveAmountSpreadLine: Boolean,
     contentColor: Color,
     secondaryContentColor: Color,
 ) {
@@ -384,20 +415,37 @@ private fun DailyScrubbedReadout(
             val ensemble = dailyEnsembleForTab(day, tab)
             val precipAmountEnsemble = if (tab == DailyMetricTab.PRECIPITATION) day.precipitationSumMm else null
             val showPrimarySpread = (ensemble != null) && ensemble.hasSpread
-            val showAmountSpread = (precipAmountEnsemble != null) &&
-                precipAmountEnsemble.hasSpread &&
-                (precipAmountEnsemble.bandUpper(errorBandMode) > DAILY_WHISKER_MIN_MM)
-            if (showPrimarySpread || showAmountSpread) {
+            val amountRangeText = if (tab == DailyMetricTab.PRECIPITATION) {
+                formatPrecipSpreadRange(
+                    ensemble = precipAmountEnsemble,
+                    errorBandMode = errorBandMode,
+                    minUpperMm = DAILY_WHISKER_MIN_MM,
+                    unit = units.precipitation,
+                    locale = locale,
+                )
+            } else {
+                null
+            }
+            val hasAnySpreadLine = showPrimarySpread || (amountRangeText != null)
+            if (hasAnySpreadLine || reserveAmountSpreadLine) {
                 val spreadTitle = when (errorBandMode) {
                     ErrorBandMode.MIN_MAX -> "Range"
                     ErrorBandMode.STANDARD_DEVIATION -> "±1σ"
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = spreadTitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryContentColor,
-                    )
+                    if (hasAnySpreadLine) {
+                        Text(
+                            text = spreadTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryContentColor,
+                        )
+                    } else {
+                        Text(
+                            text = "",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
                     if (showPrimarySpread) {
                         val low = ensemble.bandLower(errorBandMode)
                         val high = ensemble.bandUpper(errorBandMode)
@@ -406,22 +454,25 @@ private fun DailyScrubbedReadout(
                             style = MaterialTheme.typography.labelMedium,
                             color = contentColor,
                         )
-                    }
-                    if (showAmountSpread) {
-                        val lowMm = UnitFormatter.formatPrecipitation(
-                            precipAmountEnsemble.bandLower(errorBandMode),
-                            units.precipitation,
-                            locale,
-                        )
-                        val highMm = UnitFormatter.formatPrecipitation(
-                            precipAmountEnsemble.bandUpper(errorBandMode),
-                            units.precipitation,
-                            locale,
-                        )
+                    } else if (reserveAmountSpreadLine && (amountRangeText == null)) {
                         Text(
-                            text = "$lowMm – $highMm",
+                            text = "",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                    if (amountRangeText != null) {
+                        Text(
+                            text = amountRangeText,
                             style = if (showPrimarySpread) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                             color = if (showPrimarySpread) secondaryContentColor else contentColor,
+                        )
+                    }
+                    if (reserveAmountSpreadLine && !(showPrimarySpread && (amountRangeText != null))) {
+                        Text(
+                            text = "",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.clearAndSetSemantics {},
                         )
                     }
                 }
@@ -645,14 +696,20 @@ private fun DailyChartCanvas(
                 if (tab == DailyMetricTab.TEMPERATURE) {
                     var lo = Double.POSITIVE_INFINITY
                     var hi = Double.NEGATIVE_INFINITY
+                    fun includeBound(value: Double) {
+                        if (value.isFinite()) {
+                            if (value < lo) lo = value
+                            if (value > hi) hi = value
+                        }
+                    }
                     for (i in 0 until count) {
                         val d = daily[i]
-                        val dayLo = d.temperatureMinC.bandLower(errorBandMode)
-                        val dayHi = d.temperatureMaxC.bandUpper(errorBandMode)
-                        if (dayLo < lo) lo = dayLo
-                        if (dayHi > hi) hi = dayHi
-                        if (d.temperatureMinC.weightedMean < lo) lo = d.temperatureMinC.weightedMean
-                        if (d.temperatureMaxC.weightedMean > hi) hi = d.temperatureMaxC.weightedMean
+                        includeBound(d.temperatureMinC.bandLower(errorBandMode))
+                        includeBound(d.temperatureMinC.bandUpper(errorBandMode))
+                        includeBound(d.temperatureMinC.weightedMean)
+                        includeBound(d.temperatureMaxC.bandLower(errorBandMode))
+                        includeBound(d.temperatureMaxC.bandUpper(errorBandMode))
+                        includeBound(d.temperatureMaxC.weightedMean)
                     }
                     val minVal = (if (lo.isFinite()) lo else 0.0) - 1.0
                     val maxVal = (if (hi.isFinite()) hi else 10.0) + 1.0
@@ -811,8 +868,8 @@ private fun DailyChartCanvas(
                     val ev = ensembles[i]
                     if (ev != null) {
                         val bandHi = ev.bandUpper(errorBandMode)
-                        if (bandHi > maxRaw) maxRaw = bandHi
-                        if (ev.weightedMean > maxRaw) maxRaw = ev.weightedMean
+                        if (bandHi.isFinite() && (bandHi > maxRaw)) maxRaw = bandHi
+                        if (ev.weightedMean.isFinite() && (ev.weightedMean > maxRaw)) maxRaw = ev.weightedMean
                     }
                     val sv = secondaryValues[i]
                     if ((sv != null) && sv.isFinite() && (sv > maxRaw)) maxRaw = sv
@@ -837,10 +894,11 @@ private fun DailyChartCanvas(
                 val barWidth = (colW * 0.42f).coerceIn(6f, 24f)
                 val barCorner = CornerRadius(barWidth * 0.4f, barWidth * 0.4f)
                 val precipBars = if (tab == DailyMetricTab.PRECIPITATION) {
-                    val maxMm = daily.asSequence()
-                        .mapNotNull { it.precipitationSumMm }
-                        .maxOfOrNull { maxOf(it.weightedMean, it.bandUpper(errorBandMode)) }
-                        ?.coerceAtLeast(5.0) ?: 5.0
+                    val maxMm = computePrecipMaxMm(
+                        ensembles = daily.asSequence().map { it.precipitationSumMm },
+                        errorBandMode = errorBandMode,
+                        minFloorMm = DAILY_PRECIP_MIN_MAX_MM,
+                    )
                     buildCachedPrecipBars(
                         count = count,
                         maxMm = maxMm,
@@ -855,17 +913,21 @@ private fun DailyChartCanvas(
                     null
                 }
 
-                val validIndices = ensembles.indices.filter { ensembles[it] != null }
-                val bandPath = if ((validIndices.size >= 2) && validIndices.any { ensembles[it]!!.hasSpread }) {
+                val validIndices = ensembles.indices.filter { ensembles[it]?.weightedMean?.isFinite() == true }
+                val bandIndices = validIndices.filter { idx ->
+                    val ev = ensembles[idx]!!
+                    ev.bandLower(errorBandMode).isFinite() && ev.bandUpper(errorBandMode).isFinite()
+                }
+                val bandPath = if ((bandIndices.size >= 2) && bandIndices.any { ensembles[it]!!.hasSpread }) {
                     buildSmoothBandPath(
-                        count = validIndices.size,
-                        xAt = { i -> xCoords[validIndices[i]] },
-                        upperYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandUpper(errorBandMode)) },
-                        lowerYAt = { i -> yFor(ensembles[validIndices[i]]!!.bandLower(errorBandMode)) },
+                        count = bandIndices.size,
+                        xAt = { i -> xCoords[bandIndices[i]] },
+                        upperYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandUpper(errorBandMode)) },
+                        lowerYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandLower(errorBandMode)) },
                     )
                 } else null
 
-                val dashedIndices = secondaryValues.indices.filter { secondaryValues[it] != null }
+                val dashedIndices = secondaryValues.indices.filter { secondaryValues[it]?.isFinite() == true }
                 val secPath = if (dashedIndices.size >= 2) {
                     Path().apply {
                         val first = dashedIndices.first()
