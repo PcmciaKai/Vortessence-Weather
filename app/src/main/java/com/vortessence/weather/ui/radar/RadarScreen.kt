@@ -9,20 +9,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -45,6 +47,7 @@ import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -124,7 +127,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Interactive Rain Radar screen supporting flat floating overlays (phone/tablet/desktop),
- * embedded multi-pane display, desktop mouse/keyboard controls, and foldable tabletop splits.
+ * desktop mouse/keyboard controls, and foldable tabletop splits.
  * - Starts on the **static (non-moving)** latest observed radar frame by default.
  * - Preserves camera position, zoom, basemap preference, selected frame, and playback state
  *   across configuration changes.
@@ -143,8 +146,6 @@ fun RadarScreen(
     radarClient: RainViewerRadarClient,
     tileCache: SlippyTileCache,
     onBack: () -> Unit,
-    showBackButton: Boolean = true,
-    isEmbeddedPane: Boolean = false,
     externalRefreshSignal: Int = 0,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -228,18 +229,47 @@ fun RadarScreen(
     val latestViewport by rememberUpdatedState(mapViewport)
     val latestTileDisplaySizePx by rememberUpdatedState(tileDisplaySizePx)
 
+    // Re-clamp camera when rotating, toggling tabletop posture, or resizing the window so
+    // zooming out on a smaller viewport never exposes blank edges on a larger one.
+    LaunchedEffect(mapViewport, tileDisplaySizePx) {
+        if ((mapViewport.width > 0) && (mapViewport.height > 0)) {
+            val clamped = WebMercatorMath.clampCameraToBounds(
+                centerLat = latestCenterLat,
+                centerLon = latestCenterLon,
+                zoom = latestZoom,
+                viewportWidthPx = mapViewport.width.toDouble(),
+                viewportHeightPx = mapViewport.height.toDouble(),
+                tileDisplaySizePx = tileDisplaySizePx,
+            )
+            if ((clamped.first != latestCenterLat) ||
+                (clamped.second != latestCenterLon) ||
+                (clamped.third != latestZoom)
+            ) {
+                centerLat = clamped.first
+                centerLon = clamped.second
+                zoom = clamped.third
+            }
+        }
+    }
+
     val applyCamera: (Double, Double, Double) -> Unit = { targetLat, targetLon, targetZoom ->
-        val clamped = WebMercatorMath.clampCameraToBounds(
-            centerLat = targetLat,
-            centerLon = targetLon,
-            zoom = targetZoom,
-            viewportWidthPx = mapViewport.width.toDouble(),
-            viewportHeightPx = mapViewport.height.toDouble(),
-            tileDisplaySizePx = tileDisplaySizePx,
-        )
-        centerLat = clamped.first
-        centerLon = clamped.second
-        zoom = clamped.third
+        if ((mapViewport.width > 0) && (mapViewport.height > 0)) {
+            val clamped = WebMercatorMath.clampCameraToBounds(
+                centerLat = targetLat,
+                centerLon = targetLon,
+                zoom = targetZoom,
+                viewportWidthPx = mapViewport.width.toDouble(),
+                viewportHeightPx = mapViewport.height.toDouble(),
+                tileDisplaySizePx = tileDisplaySizePx,
+            )
+            centerLat = clamped.first
+            centerLon = clamped.second
+            zoom = clamped.third
+        } else {
+            centerLat = targetLat
+            centerLon = targetLon
+            zoom = targetZoom
+        }
     }
     val zoomIn = { applyCamera(centerLat, centerLon, zoom + 1.0) }
     val zoomOut = { applyCamera(centerLat, centerLon, zoom - 1.0) }
@@ -314,10 +344,19 @@ fun RadarScreen(
             .firstOrNull { !it.isVertical && (!it.isFlat || it.isSeparating) }
             ?.bounds
     }
-    val latestHorizontalHingeBounds by rememberUpdatedState(horizontalHingeBounds)
-    var localHingeTopPx by remember { mutableFloatStateOf(-1f) }
-    var localHingeBottomPx by remember { mutableFloatStateOf(-1f) }
+    var hasLayoutPosition by remember { mutableStateOf(value = false) }
+    var windowToLocalOffsetY by remember { mutableFloatStateOf(0f) }
     var containerHeightPx by remember { mutableIntStateOf(0) }
+    val localHingeTopPx = if (hasLayoutPosition && (horizontalHingeBounds != null)) {
+        horizontalHingeBounds.top + windowToLocalOffsetY
+    } else {
+        -1f
+    }
+    val localHingeBottomPx = if (hasLayoutPosition && (horizontalHingeBounds != null)) {
+        horizontalHingeBounds.bottom + windowToLocalOffsetY
+    } else {
+        -1f
+    }
 
     val hasValidLocalHinge = isTabletop &&
         (localHingeTopPx > 0f) &&
@@ -326,9 +365,7 @@ fun RadarScreen(
 
     val overlayContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.93f)
     val overlayContentColor = MaterialTheme.colorScheme.onSurface
-    val navActionLabel = stringResource(if (isEmbeddedPane) R.string.action_close_radar else R.string.action_back)
-    val navActionIcon = if (isEmbeddedPane) Icons.Filled.Close else Icons.AutoMirrored.Filled.ArrowBack
-    val showNavAction = showBackButton || isEmbeddedPane
+    val backLabel = stringResource(R.string.action_back)
     val refreshLabel = stringResource(R.string.action_refresh_radar)
     val zoomInLabel = stringResource(R.string.action_zoom_in)
     val zoomOutLabel = stringResource(R.string.action_zoom_out)
@@ -353,7 +390,7 @@ fun RadarScreen(
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (event.changes.any { it.pressed }) {
+                    if (event.changes.any { it.pressed && !it.previousPressed }) {
                         runCatching { focusRequester.requestFocus() }
                     }
                 }
@@ -415,15 +452,9 @@ fun RadarScreen(
             .fillMaxSize()
             .then(keyboardModifier)
             .onGloballyPositioned { coordinates ->
+                hasLayoutPosition = true
                 containerHeightPx = coordinates.size.height
-                val bounds = latestHorizontalHingeBounds
-                if (bounds != null) {
-                    localHingeTopPx = coordinates.windowToLocal(Offset(0f, bounds.top)).y
-                    localHingeBottomPx = coordinates.windowToLocal(Offset(0f, bounds.bottom)).y
-                } else {
-                    localHingeTopPx = -1f
-                    localHingeBottomPx = -1f
-                }
+                windowToLocalOffsetY = coordinates.windowToLocal(Offset.Zero).y
             },
         color = MaterialTheme.colorScheme.background,
         contentColor = overlayContentColor,
@@ -474,9 +505,7 @@ fun RadarScreen(
                         isPlaying = isPlaying,
                         isLoading = isLoading,
                         darkBasemap = darkBasemap,
-                        showNavAction = showNavAction,
-                        navActionLabel = navActionLabel,
-                        navActionIcon = navActionIcon,
+                        backLabel = backLabel,
                         refreshLabel = refreshLabel,
                         zoomInLabel = zoomInLabel,
                         zoomOutLabel = zoomOutLabel,
@@ -529,30 +558,28 @@ fun RadarScreen(
                         .align(Alignment.TopCenter)
                         .widthIn(max = 620.dp)
                         .fillMaxWidth()
-                        .statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (showNavAction) {
-                        AdaptivePlainTooltip(
-                            text = navActionLabel,
-                            positioning = TooltipAnchorPosition.Below,
+                    AdaptivePlainTooltip(
+                        text = backLabel,
+                        positioning = TooltipAnchorPosition.Below,
+                    ) {
+                        Surface(
+                            shape = MaterialTheme.shapes.extraLarge,
+                            color = overlayContainerColor,
+                            contentColor = overlayContentColor,
                         ) {
-                            Surface(
-                                shape = MaterialTheme.shapes.extraLarge,
-                                color = overlayContainerColor,
-                                contentColor = overlayContentColor,
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.handPointer(),
                             ) {
-                                IconButton(
-                                    onClick = onBack,
-                                    modifier = Modifier.handPointer(),
-                                ) {
-                                    Icon(
-                                        imageVector = navActionIcon,
-                                        contentDescription = navActionLabel,
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = backLabel,
+                                )
                             }
                         }
                     }
@@ -604,6 +631,7 @@ fun RadarScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
                         .padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -678,7 +706,7 @@ fun RadarScreen(
                         .align(Alignment.BottomCenter)
                         .widthIn(max = 620.dp)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     shape = MaterialTheme.shapes.extraLarge,
                     colors = CardDefaults.cardColors(
@@ -1003,9 +1031,7 @@ private fun RadarTabletopControlDeck(
     isPlaying: Boolean,
     isLoading: Boolean,
     darkBasemap: Boolean,
-    showNavAction: Boolean,
-    navActionLabel: String,
-    navActionIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    backLabel: String,
     refreshLabel: String,
     zoomInLabel: String,
     zoomOutLabel: String,
@@ -1030,7 +1056,7 @@ private fun RadarTabletopControlDeck(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1046,11 +1072,9 @@ private fun RadarTabletopControlDeck(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (showNavAction) {
-                        AdaptivePlainTooltip(text = navActionLabel) {
-                            IconButton(onClick = onNavAction, modifier = Modifier.handPointer()) {
-                                Icon(imageVector = navActionIcon, contentDescription = navActionLabel)
-                            }
+                    AdaptivePlainTooltip(text = backLabel) {
+                        IconButton(onClick = onNavAction, modifier = Modifier.handPointer()) {
+                            Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backLabel)
                         }
                     }
                     RadarHeaderSummaryRow(
@@ -1137,39 +1161,41 @@ private fun RadarTimelineSlider(
     modifier: Modifier = Modifier,
 ) {
     val maxIdx = (frameCount - 1).coerceAtLeast(1)
-    var isScrubbing by remember { mutableStateOf(value = false) }
-    val sliderState = rememberSliderState(
-        value = selectedIndex.toFloat().coerceIn(0f, maxIdx.toFloat()),
-        steps = (maxIdx - 1).coerceAtLeast(0),
-        trackRange = 0f..maxIdx.toFloat(),
-    )
-    LaunchedEffect(selectedIndex, maxIdx) {
-        val target = selectedIndex.toFloat().coerceIn(0f, maxIdx.toFloat())
-        if (abs(sliderState.value - target) > 0.01f) {
-            sliderState.value = target
+    key(maxIdx) {
+        var isScrubbing by remember { mutableStateOf(value = false) }
+        val sliderState = rememberSliderState(
+            value = selectedIndex.toFloat().coerceIn(0f, maxIdx.toFloat()),
+            steps = (maxIdx - 1).coerceAtLeast(0),
+            trackRange = 0f..maxIdx.toFloat(),
+        )
+        LaunchedEffect(selectedIndex, maxIdx) {
+            val target = selectedIndex.toFloat().coerceIn(0f, maxIdx.toFloat())
+            if (abs(sliderState.value - target) > 0.01f) {
+                sliderState.value = target
+            }
         }
-    }
 
-    Slider(
-        state = sliderState,
-        onValueChange = { raw ->
-            sliderState.value = raw
-            onScrub(raw.roundToInt().coerceIn(0, maxIdx))
-        },
-        modifier = modifier
-            .pointerHoverIcon(if (isScrubbing) GrabbingPointerIcon else GrabPointerIcon)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val pressed = event.changes.any { it.pressed }
-                        if (isScrubbing != pressed) {
-                            isScrubbing = pressed
+        Slider(
+            state = sliderState,
+            onValueChange = { raw ->
+                sliderState.value = raw
+                onScrub(raw.roundToInt().coerceIn(0, maxIdx))
+            },
+            modifier = modifier
+                .pointerHoverIcon(if (isScrubbing) GrabbingPointerIcon else GrabPointerIcon)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = event.changes.any { it.pressed }
+                            if (isScrubbing != pressed) {
+                                isScrubbing = pressed
+                            }
                         }
                     }
-                }
-            },
-    )
+                },
+        )
+    }
 }
 
 @Composable

@@ -12,13 +12,19 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -60,10 +66,12 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,9 +104,9 @@ fun LocationsScreen(
     onLocationPermissionResult: (Boolean) -> Unit,
     onRefreshCurrentLocation: () -> Unit,
     onBack: () -> Unit,
-    showBackButton: Boolean = true,
     selectedPlaceId: String? = null,
     searchFocusTrigger: Int = 0,
+    onConsumeSearchFocus: (Int) -> Unit = {},
 ) {
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -122,7 +130,11 @@ fun LocationsScreen(
 
     LaunchedEffect(searchFocusTrigger) {
         if (searchFocusTrigger > 0) {
-            focusSearchField()
+            try {
+                focusSearchField()
+            } finally {
+                onConsumeSearchFocus(searchFocusTrigger)
+            }
         }
     }
 
@@ -133,18 +145,23 @@ fun LocationsScreen(
     val setFixedHomeLabel = stringResource(R.string.action_set_fixed_home)
     val removePlaceLabel = stringResource(R.string.action_remove_place)
 
+    val layoutDirection = LocalLayoutDirection.current
+
     Scaffold(
+        contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(scrollBehavior.nestedScrollConnection)
             .onPreviewKeyEvent { event ->
                 if (!isFreshKeyDown(event)) return@onPreviewKeyEvent false
+                val noAltMeta = !event.isAltPressed && !event.isMetaPressed
                 when {
-                    event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && (event.key == Key.F) -> {
+                    event.isCtrlPressed && !event.isShiftPressed && noAltMeta && (event.key == Key.F) -> {
                         scope.launch { focusSearchField() }
                         true
                     }
-                    (event.key == Key.Escape) && state.searchQuery.isNotEmpty() -> {
+                    !event.isCtrlPressed && !event.isShiftPressed && noAltMeta &&
+                        (event.key == Key.Escape) && state.searchQuery.isNotEmpty() -> {
                         onSearchQueryChange("")
                         true
                     }
@@ -156,20 +173,18 @@ fun LocationsScreen(
                 title = { Text(stringResource(R.string.nav_locations)) },
                 scrollBehavior = scrollBehavior,
                 navigationIcon = {
-                    if (showBackButton) {
-                        AdaptivePlainTooltip(
-                            text = backLabel,
-                            positioning = TooltipAnchorPosition.Below,
+                    AdaptivePlainTooltip(
+                        text = backLabel,
+                        positioning = TooltipAnchorPosition.Below,
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.handPointer(),
                         ) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier.handPointer(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = backLabel,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = backLabel,
+                            )
                         }
                     }
                 },
@@ -190,8 +205,8 @@ fun LocationsScreen(
                     .widthIn(max = 1200.dp)
                     .fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = innerPadding.calculateStartPadding(layoutDirection) + 16.dp,
+                    end = innerPadding.calculateEndPadding(layoutDirection) + 16.dp,
                     top = innerPadding.calculateTopPadding() + 8.dp,
                     bottom = innerPadding.calculateBottomPadding() + 28.dp,
                 ),

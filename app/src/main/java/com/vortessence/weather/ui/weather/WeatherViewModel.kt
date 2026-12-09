@@ -394,7 +394,10 @@ class WeatherViewModel(
             inFlightLoads.remove(placeId)?.cancel()
             repository.deletePlace(placeId)
             _uiState.update { state ->
-                state.copy(weatherByPlaceId = state.weatherByPlaceId - placeId)
+                state.copy(
+                    weatherByPlaceId = state.weatherByPlaceId - placeId,
+                    requestedPlaceId = if (state.requestedPlaceId == placeId) null else state.requestedPlaceId,
+                )
             }
             scheduleWidgetRefresh()
         }
@@ -403,8 +406,13 @@ class WeatherViewModel(
     fun setFixedLocationMode() {
         viewModelScope.launch {
             settingsRepository.setLocationMode(LocationMode.FIXED_PLACE)
-            _uiState.update {
-                it.copy(locationMessage = "Using fixed location only (no location permission needed).")
+            _uiState.update { state ->
+                val clearsRequested = state.requestedPlaceId != null &&
+                    state.savedPlaces.any { (it.id == state.requestedPlaceId) && it.isCurrentLocation }
+                state.copy(
+                    requestedPlaceId = if (clearsRequested) null else state.requestedPlaceId,
+                    locationMessage = "Using fixed location only (no location permission needed).",
+                )
             }
             scheduleWidgetRefresh()
         }

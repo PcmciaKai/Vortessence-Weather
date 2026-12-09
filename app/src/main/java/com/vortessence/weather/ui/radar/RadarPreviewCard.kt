@@ -55,7 +55,6 @@ fun RadarPreviewCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     refreshKey: Long = 0L,
-    isActiveInPane: Boolean = false,
     use24HourOverride: Boolean? = null,
     localeOverride: Locale? = null,
 ) {
@@ -87,6 +86,7 @@ fun RadarPreviewCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .handPointer()
             .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = cardColor),
@@ -106,11 +106,10 @@ fun RadarPreviewCard(
                         .padding(end = 12.dp),
                 )
                 Text(
-                    text = if (isActiveInPane) "Showing" else "Open →",
+                    text = "Open →",
                     style = MaterialTheme.typography.labelLarge,
                     color = contentColor,
                     maxLines = 1,
-                    modifier = Modifier.handPointer(enabled = !isActiveInPane),
                 )
             }
 

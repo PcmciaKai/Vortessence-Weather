@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,7 +30,9 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -78,6 +82,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -157,10 +162,7 @@ fun WeatherHomeScreen(
     onOpenLocations: () -> Unit,
     onOpenRadar: (WeatherPlace?) -> Unit,
     onOpenSettings: () -> Unit,
-    showLocationsButton: Boolean = true,
-    showSettingsButton: Boolean = true,
     showRefreshButton: Boolean = false,
-    isRadarPaneOpen: Boolean = false,
     onDisplayedPlaceChanged: (WeatherPlace?) -> Unit = {},
 ) {
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -231,6 +233,7 @@ fun WeatherHomeScreen(
 
         Scaffold(
             containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 WeatherTopOverlayBar(
                     place = displayedPlace,
@@ -238,8 +241,6 @@ fun WeatherHomeScreen(
                     pageCount = if (previewPlace == null) homePlaces.size else 0,
                     currentPage = pagerState.currentPage,
                     contentColor = skyPalette.onSkyPrimary,
-                    showLocationsButton = showLocationsButton,
-                    showSettingsButton = showSettingsButton,
                     showRefreshButton = showRefreshButton && (displayedPlace != null),
                     isRefreshing = isDisplayedRefreshing,
                     onClosePreview = onClearPreview,
@@ -261,7 +262,6 @@ fun WeatherHomeScreen(
                             radarClient = radarClient,
                             tileCache = tileCache,
                             isPreview = true,
-                            isRadarPaneOpen = isRadarPaneOpen,
                             skyCardColor = skyPalette.cardScrim,
                             skyContentColor = skyPalette.onSkyPrimary,
                             skySecondaryColor = skyPalette.onSkySecondary,
@@ -306,7 +306,6 @@ fun WeatherHomeScreen(
                             radarClient = radarClient,
                             tileCache = tileCache,
                             isPreview = false,
-                            isRadarPaneOpen = isRadarPaneOpen,
                             skyCardColor = skyPalette.cardScrim,
                             skyContentColor = skyPalette.onSkyPrimary,
                             skySecondaryColor = skyPalette.onSkySecondary,
@@ -332,8 +331,6 @@ private fun WeatherTopOverlayBar(
     pageCount: Int,
     currentPage: Int,
     contentColor: Color,
-    showLocationsButton: Boolean,
-    showSettingsButton: Boolean,
     showRefreshButton: Boolean,
     isRefreshing: Boolean,
     onClosePreview: () -> Unit,
@@ -368,7 +365,7 @@ private fun WeatherTopOverlayBar(
                     }
                 }
             }
-            showLocationsButton -> {
+            else -> {
                 AdaptivePlainTooltip(
                     text = searchLocationsLabel,
                     shortcutHint = "Ctrl+F",
@@ -382,9 +379,9 @@ private fun WeatherTopOverlayBar(
                     }
                 }
             }
-            showRefreshButton || showSettingsButton -> {
-                Spacer(modifier = Modifier.size(48.dp))
-            }
+        }
+        if (showRefreshButton) {
+            Spacer(modifier = Modifier.size(48.dp))
         }
 
         Column(
@@ -453,21 +450,17 @@ private fun WeatherTopOverlayBar(
             }
         }
 
-        if (showSettingsButton) {
-            AdaptivePlainTooltip(
-                text = settingsLabel,
-                shortcutHint = "Ctrl+4",
-                positioning = TooltipAnchorPosition.Below,
+        AdaptivePlainTooltip(
+            text = settingsLabel,
+            shortcutHint = "Ctrl+4",
+            positioning = TooltipAnchorPosition.Below,
+        ) {
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.handPointer(),
             ) {
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.handPointer(),
-                ) {
-                    Icon(Icons.Filled.Settings, contentDescription = settingsLabel, tint = contentColor)
-                }
+                Icon(Icons.Filled.Settings, contentDescription = settingsLabel, tint = contentColor)
             }
-        } else if (isPreview && !showRefreshButton) {
-            Spacer(modifier = Modifier.size(48.dp))
         }
     }
 }
@@ -482,7 +475,6 @@ private fun WeatherPlacePage(
     radarClient: RainViewerRadarClient?,
     tileCache: SlippyTileCache?,
     isPreview: Boolean,
-    isRadarPaneOpen: Boolean,
     skyCardColor: Color,
     skyContentColor: Color,
     skySecondaryColor: Color,
@@ -497,6 +489,10 @@ private fun WeatherPlacePage(
     var showPollenAllergySheet by rememberSaveable { mutableStateOf(value = false) }
     val pullRefreshState = rememberPullToRefreshState()
 
+    val layoutDirection = LocalLayoutDirection.current
+    val startInset = innerPadding.calculateStartPadding(layoutDirection)
+    val endInset = innerPadding.calculateEndPadding(layoutDirection)
+    val bottomInset = innerPadding.calculateBottomPadding()
     val isRefreshing = (weatherState as? PlaceWeatherState.Loaded)?.isRefreshing == true
 
     PullToRefreshBox(
@@ -520,7 +516,7 @@ private fun WeatherPlacePage(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = innerPadding.calculateBottomPadding()),
+                        .padding(start = startInset, end = endInset, bottom = bottomInset),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -541,7 +537,7 @@ private fun WeatherPlacePage(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = innerPadding.calculateBottomPadding())
+                        .padding(start = startInset, end = endInset, bottom = bottomInset)
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -551,7 +547,9 @@ private fun WeatherPlacePage(
                         colors = CardDefaults.cardColors(containerColor = skyCardColor),
                     ) {
                         Column(
-                            modifier = Modifier.padding(24.dp),
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -694,10 +692,10 @@ private fun WeatherPlacePage(
                                 }
                             },
                         contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
+                            start = startInset + 16.dp,
+                            end = endInset + 16.dp,
                             top = 8.dp,
-                            bottom = innerPadding.calculateBottomPadding() + 28.dp,
+                            bottom = bottomInset + 28.dp,
                         ),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalItemSpacing = 14.dp,
@@ -836,7 +834,6 @@ private fun WeatherPlacePage(
                                 cardColor = skyCardColor,
                                 contentColor = skyContentColor,
                                 refreshKey = snapshot.fetchedAtEpochSec,
-                                isActiveInPane = isRadarPaneOpen,
                                 onClick = onOpenRadar,
                                 use24HourOverride = use24Hour,
                                 localeOverride = locale,
@@ -1074,7 +1071,9 @@ private fun EmptyOnboardingView(
             colors = CardDefaults.cardColors(containerColor = cardColor),
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {

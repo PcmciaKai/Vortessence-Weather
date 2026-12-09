@@ -7,11 +7,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -40,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -85,7 +92,6 @@ fun SettingsScreen(
     onSetReducedMotion: (Boolean) -> Unit,
     onSetBackgroundRefresh: (Boolean) -> Unit,
     onBack: () -> Unit,
-    showBackButton: Boolean = true,
 ) {
     val activeWeights = settings.activeProviderWeights
     val isDefaultEnsemble = (activeWeights == UserSettings.DEFAULT_PROVIDER_WEIGHTS) &&
@@ -95,7 +101,10 @@ fun SettingsScreen(
     val gridState = rememberLazyStaggeredGridState()
     val backLabel = stringResource(R.string.action_back)
 
+    val layoutDirection = LocalLayoutDirection.current
+
     Scaffold(
+        contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -104,20 +113,18 @@ fun SettingsScreen(
                 title = { Text(stringResource(R.string.nav_settings)) },
                 scrollBehavior = scrollBehavior,
                 navigationIcon = {
-                    if (showBackButton) {
-                        AdaptivePlainTooltip(
-                            text = backLabel,
-                            positioning = TooltipAnchorPosition.Below,
+                    AdaptivePlainTooltip(
+                        text = backLabel,
+                        positioning = TooltipAnchorPosition.Below,
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.handPointer(),
                         ) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier.handPointer(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = backLabel,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = backLabel,
+                            )
                         }
                     }
                 },
@@ -137,8 +144,8 @@ fun SettingsScreen(
                     .widthIn(max = 1280.dp)
                     .fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = innerPadding.calculateStartPadding(layoutDirection) + 16.dp,
+                    end = innerPadding.calculateEndPadding(layoutDirection) + 16.dp,
                     top = innerPadding.calculateTopPadding() + 8.dp,
                     bottom = innerPadding.calculateBottomPadding() + 32.dp,
                 ),
