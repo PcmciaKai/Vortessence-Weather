@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -163,10 +166,10 @@ fun PollenCard(
     }
 
     val hasProfile = pollenSensitivities.isNotEmpty()
-    var usePersonalMode by remember(hasProfile) { mutableStateOf(hasProfile) }
+    var usePersonalMode by rememberSaveable(hasProfile) { mutableStateOf(hasProfile) }
     val effectivePersonal = usePersonalMode && hasProfile
-    var expanded by remember { mutableStateOf(initialExpanded) }
-    var focusedSpecies by remember { mutableStateOf<PollenType?>(null) }
+    var expanded by rememberSaveable { mutableStateOf(initialExpanded) }
+    var focusedSpecies by rememberSaveable { mutableStateOf<PollenType?>(null) }
 
     val currentMeasured = remember(pollen) { pollen.currentMeasuredMap() }
     val visibleHourly = remember(pollen.hourly, nowEpochSec) {
@@ -249,7 +252,7 @@ fun PollenCard(
         }
     }
 
-    var selectedIndex by remember(pollen.fetchedAtEpochSec, visibleHourly.size) { mutableIntStateOf(0) }
+    var selectedIndex by rememberSaveable(pollen.fetchedAtEpochSec, visibleHourly.size) { mutableIntStateOf(0) }
     val clampedIndex = if (visibleHourly.isEmpty()) 0 else selectedIndex.coerceIn(0, visibleHourly.lastIndex)
     val selectedHourly = visibleHourly.getOrNull(clampedIndex)
     val haptics = LocalHapticFeedback.current
@@ -1395,6 +1398,7 @@ private fun HourlyPollenChartCanvas(
 
     Spacer(
         modifier = modifier
+            .pointerHoverIcon(PointerIcon.Crosshair)
             .pointerInput(count, padHPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

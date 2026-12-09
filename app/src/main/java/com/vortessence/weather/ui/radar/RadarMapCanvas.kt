@@ -22,6 +22,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -33,8 +36,11 @@ import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
 import com.vortessence.weather.data.radar.TileLayer
 import com.vortessence.weather.data.radar.WebMercatorMath
+import com.vortessence.weather.ui.adaptive.GrabPointerIcon
+import com.vortessence.weather.ui.adaptive.GrabbingPointerIcon
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 internal const val DEFAULT_RADAR_ZOOM: Double = WebMercatorMath.MAX_ZOOM.toDouble()
@@ -378,27 +384,74 @@ fun RadarMapCanvas(
         }
     }
 
+    var isDragging by remember { mutableStateOf(false) }
+
     val gestureModifier = if (interactive && (onTransform != null)) {
-        Modifier.pointerInput(Unit) {
-            detectTransformGestures { centroid, pan, zoomChange, _ ->
-                val vp = latestViewportSize
-                if ((vp.width <= 0) || (vp.height <= 0)) return@detectTransformGestures
-                val result = WebMercatorMath.panAndZoomAroundFocalPoint(
-                    centerLat = latestCenterLat,
-                    centerLon = latestCenterLon,
-                    currentZoom = latestZoom,
-                    zoomScaleFactor = zoomChange.toDouble(),
-                    panDx = pan.x.toDouble(),
-                    panDy = pan.y.toDouble(),
-                    focalX = centroid.x.toDouble(),
-                    focalY = centroid.y.toDouble(),
-                    viewportWidthPx = vp.width.toDouble(),
-                    viewportHeightPx = vp.height.toDouble(),
-                    tileDisplaySizePx = latestTileDisplaySizePx,
-                )
-                latestOnTransform?.invoke(result.first, result.second, result.third)
+        Modifier
+            .pointerHoverIcon(if (isDragging) GrabbingPointerIcon else GrabPointerIcon)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = event.changes.any { it.pressed }
+                        if (isDragging != pressed) {
+                            isDragging = pressed
+                        }
+                    }
+                }
             }
-        }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.type == PointerEventType.Scroll) {
+                            val change = event.changes.firstOrNull() ?: continue
+                            val deltaY = change.scrollDelta.y
+                            if (deltaY != 0f) {
+                                val vp = latestViewportSize
+                                if ((vp.width > 0) && (vp.height > 0)) {
+                                    val zoomScale = 2.0.pow(-deltaY * 0.25)
+                                    val result = WebMercatorMath.panAndZoomAroundFocalPoint(
+                                        centerLat = latestCenterLat,
+                                        centerLon = latestCenterLon,
+                                        currentZoom = latestZoom,
+                                        zoomScaleFactor = zoomScale,
+                                        panDx = 0.0,
+                                        panDy = 0.0,
+                                        focalX = change.position.x.toDouble(),
+                                        focalY = change.position.y.toDouble(),
+                                        viewportWidthPx = vp.width.toDouble(),
+                                        viewportHeightPx = vp.height.toDouble(),
+                                        tileDisplaySizePx = latestTileDisplaySizePx,
+                                    )
+                                    latestOnTransform?.invoke(result.first, result.second, result.third)
+                                    change.consume()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectTransformGestures { centroid, pan, zoomChange, _ ->
+                    val vp = latestViewportSize
+                    if ((vp.width <= 0) || (vp.height <= 0)) return@detectTransformGestures
+                    val result = WebMercatorMath.panAndZoomAroundFocalPoint(
+                        centerLat = latestCenterLat,
+                        centerLon = latestCenterLon,
+                        currentZoom = latestZoom,
+                        zoomScaleFactor = zoomChange.toDouble(),
+                        panDx = pan.x.toDouble(),
+                        panDy = pan.y.toDouble(),
+                        focalX = centroid.x.toDouble(),
+                        focalY = centroid.y.toDouble(),
+                        viewportWidthPx = vp.width.toDouble(),
+                        viewportHeightPx = vp.height.toDouble(),
+                        tileDisplaySizePx = latestTileDisplaySizePx,
+                    )
+                    latestOnTransform?.invoke(result.first, result.second, result.third)
+                }
+            }
     } else {
         Modifier
     }

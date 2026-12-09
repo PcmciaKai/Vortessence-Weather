@@ -1,6 +1,8 @@
 package com.vortessence.weather
 
 import android.app.Application
+import androidx.compose.ui.ComposeUiFlags
+import androidx.compose.ui.ExperimentalComposeUiApi
 import com.vortessence.weather.core.AppContainer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +18,9 @@ class WeatherApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
+        ComposeUiFlags.isMediaQueryIntegrationEnabled = true
         super.onCreate()
         container = AppContainer(this)
 

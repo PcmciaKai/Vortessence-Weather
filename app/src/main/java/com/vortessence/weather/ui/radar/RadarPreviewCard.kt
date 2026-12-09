@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
+import com.vortessence.weather.ui.adaptive.handPointer
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
 import kotlinx.coroutines.CancellationException
 import java.util.Locale
@@ -54,6 +55,7 @@ fun RadarPreviewCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     refreshKey: Long = 0L,
+    isActiveInPane: Boolean = false,
     use24HourOverride: Boolean? = null,
     localeOverride: Locale? = null,
 ) {
@@ -104,10 +106,11 @@ fun RadarPreviewCard(
                         .padding(end = 12.dp),
                 )
                 Text(
-                    text = "Open →",
+                    text = if (isActiveInPane) "Showing" else "Open →",
                     style = MaterialTheme.typography.labelLarge,
                     color = contentColor,
                     maxLines = 1,
+                    modifier = Modifier.handPointer(enabled = !isActiveInPane),
                 )
             }
 

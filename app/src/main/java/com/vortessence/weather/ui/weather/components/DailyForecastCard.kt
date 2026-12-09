@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
@@ -107,10 +110,10 @@ fun DailyForecastCard(
         }
     }
 
-    var selectedTab by remember { mutableStateOf(DailyMetricTab.TEMPERATURE) }
+    var selectedTab by rememberSaveable { mutableStateOf(DailyMetricTab.TEMPERATURE) }
     val activeTab = if (selectedTab in availableTabs) selectedTab else DailyMetricTab.TEMPERATURE
 
-    var selectedIndex by remember(daily.size) { mutableIntStateOf(0) }
+    var selectedIndex by rememberSaveable(daily.size) { mutableIntStateOf(0) }
     val clampedIndex = selectedIndex.coerceIn(0, daily.lastIndex)
     val selectedDay = daily[clampedIndex]
     val haptics = LocalHapticFeedback.current
@@ -642,6 +645,7 @@ private fun DailyChartCanvas(
 
     Spacer(
         modifier = modifier
+            .pointerHoverIcon(PointerIcon.Crosshair)
             .pointerInput(count) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

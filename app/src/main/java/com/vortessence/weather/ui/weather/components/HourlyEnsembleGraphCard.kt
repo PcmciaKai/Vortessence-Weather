@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +44,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -104,8 +107,8 @@ fun HourlyEnsembleGraphCard(
     use24HourOverride: Boolean? = null,
     localeOverride: Locale? = null,
 ) {
-    var selectedTab by remember { mutableStateOf(HourlyMetricTab.TEMPERATURE) }
-    var horizonHours by remember { mutableIntStateOf(24) }
+    var selectedTab by rememberSaveable { mutableStateOf(HourlyMetricTab.TEMPERATURE) }
+    var horizonHours by rememberSaveable { mutableIntStateOf(24) }
 
     val visiblePoints = remember(hourly, nowEpochSec, horizonHours) {
         val currentBucket = Math.floorDiv(nowEpochSec, 3600L) * 3600L
@@ -115,7 +118,7 @@ fun HourlyEnsembleGraphCard(
 
     if (visiblePoints.isEmpty()) return
 
-    var selectedIndex by remember(visiblePoints.size, selectedTab) { mutableIntStateOf(0) }
+    var selectedIndex by rememberSaveable(visiblePoints.size, selectedTab) { mutableIntStateOf(0) }
     val clampedIndex = selectedIndex.coerceIn(0, visiblePoints.lastIndex)
     val selectedPoint = visiblePoints[clampedIndex]
 
@@ -797,6 +800,7 @@ private fun HourlyChartCanvas(
 
     Spacer(
         modifier = modifier
+            .pointerHoverIcon(PointerIcon.Crosshair)
             .pointerInput(count, padHPx) {
                 // Unified tap + horizontal scrub gesture: immediately selects on tap/press (including index 0)
                 // and tracks horizontal dragging without fighting vertical LazyColumn scroll or HorizontalPager.

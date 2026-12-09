@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Grid
+import androidx.compose.foundation.layout.GridTrackSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,6 +44,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +61,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -333,7 +338,7 @@ fun CompactCurrentMetricsCard(
     modifier: Modifier = Modifier,
 ) {
     val locale = LocalLocale.current.platformLocale
-    var expanded by remember { mutableStateOf(value = false) }
+    var expanded by rememberSaveable { mutableStateOf(value = false) }
 
     val hasSecondaryDetails = (current.dewPointC != null) ||
         (current.visibilityMeters != null) ||
@@ -344,20 +349,35 @@ fun CompactCurrentMetricsCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .pointerHoverIcon(if (hasSecondaryDetails) PointerIcon.Hand else PointerIcon.Default)
             .clickable(enabled = hasSecondaryDetails) { expanded = !expanded },
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = cardColor),
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            // Row 1: Humidity + Color-coded UV Index
-            Row(
+            Grid(
+                config = {
+                    val hasBoundedWidth = constraints.hasBoundedWidth
+                    val maxWidthDp = if (hasBoundedWidth) constraints.maxWidth.toDp() else 0.dp
+                    val cols = if (hasBoundedWidth && (maxWidthDp >= 520.dp)) 4 else 2
+                    val rows = if (cols == 4) 1 else 2
+                    val gapDp = 12.dp
+                    if (hasBoundedWidth) {
+                        val colWidth = ((maxWidthDp - gapDp * (cols - 1)) / cols).coerceAtLeast(0.dp)
+                        repeat(cols) { column(colWidth) }
+                    } else {
+                        repeat(cols) { column(GridTrackSize.Auto) }
+                    }
+                    repeat(rows) { row(GridTrackSize.Auto) }
+                    columnGap(gapDp)
+                    rowGap(14.dp)
+                },
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Humidity (primary focus over dew point)
                 CompactMetricCell(
                     label = "Humidity",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     secondaryContentColor = secondaryContentColor,
                 ) {
                     Text(
@@ -374,7 +394,7 @@ fun CompactCurrentMetricsCard(
                 // UV Index (color-coded indicator, no low/high hint text)
                 CompactMetricCell(
                     label = "UV Index",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     secondaryContentColor = secondaryContentColor,
                 ) {
                     val uvVal = current.uvIndex?.weightedMean
@@ -397,20 +417,10 @@ fun CompactCurrentMetricsCard(
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = contentColor.copy(alpha = 0.10f))
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Row 2: Wind + Pressure (no extra hint text)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
                 CompactMetricCell(
                     label = "Wind",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     secondaryContentColor = secondaryContentColor,
                 ) {
                     Row(
@@ -448,7 +458,7 @@ fun CompactCurrentMetricsCard(
 
                 CompactMetricCell(
                     label = "Pressure",
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     secondaryContentColor = secondaryContentColor,
                 ) {
                     val trendGlyph = when (current.pressureTrend) {
@@ -656,7 +666,7 @@ fun AirQualityCard(
         upcoming.ifEmpty { rawHourlySeries }.take(24)
     }
 
-    var selectedIndex by remember(visibleHourly.size, aqiScale) { mutableIntStateOf(0) }
+    var selectedIndex by rememberSaveable(visibleHourly.size, aqiScale) { mutableIntStateOf(0) }
     val clampedIndex = if (visibleHourly.isEmpty()) 0 else selectedIndex.coerceIn(0, visibleHourly.lastIndex)
     val selectedPoint = visibleHourly.getOrNull(clampedIndex)
 
@@ -939,6 +949,7 @@ private fun HourlyAqiChartCanvas(
 
     Spacer(
         modifier = modifier
+            .pointerHoverIcon(PointerIcon.Crosshair)
             .pointerInput(count, padHPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1153,9 +1164,9 @@ fun SunMoonCard(
     }
     val textMeasurer = rememberTextMeasurer()
 
-    var showTomorrow by remember { mutableStateOf(value = false) }
-    var detailsExpanded by remember { mutableStateOf(value = false) }
-    var moonDetailsExpanded by remember { mutableStateOf(value = false) }
+    var showTomorrow by rememberSaveable { mutableStateOf(value = false) }
+    var detailsExpanded by rememberSaveable { mutableStateOf(value = false) }
+    var moonDetailsExpanded by rememberSaveable { mutableStateOf(value = false) }
 
     // Reuse page-level lifecycle-aware clock when provided; otherwise run a local STARTED-scoped clock.
     val liveNowEpochSec: Long = if (liveNowEpochSecOverride != null) {

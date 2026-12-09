@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Button
@@ -42,6 +43,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,11 +150,12 @@ private fun WidgetConfigScreen(
     val scope = rememberCoroutineScope()
     val systemDark = isSystemInDarkTheme()
 
-    var selectedShape by remember { mutableStateOf(WidgetShapeStyle.COOKIE_9) }
-    var selectedTheme by remember { mutableStateOf(WidgetBackgroundTheme.DYNAMIC) }
-    var selectedThemeMode by remember { mutableStateOf(WidgetThemeMode.SYSTEM) }
-    var selectedSizePercent by remember { mutableIntStateOf(WidgetPrefsKeys.DEFAULT_SIZE_PERCENT) }
-    var selectedPlaceId by remember { mutableStateOf("") }
+    var selectedShape by rememberSaveable(appWidgetId) { mutableStateOf(WidgetShapeStyle.COOKIE_9) }
+    var selectedTheme by rememberSaveable(appWidgetId) { mutableStateOf(WidgetBackgroundTheme.DYNAMIC) }
+    var selectedThemeMode by rememberSaveable(appWidgetId) { mutableStateOf(WidgetThemeMode.SYSTEM) }
+    var selectedSizePercent by rememberSaveable(appWidgetId) { mutableIntStateOf(WidgetPrefsKeys.DEFAULT_SIZE_PERCENT) }
+    var selectedPlaceId by rememberSaveable(appWidgetId) { mutableStateOf("") }
+    var hasInitializedPrefs by rememberSaveable(appWidgetId) { mutableStateOf(false) }
     var savedPlaces by remember { mutableStateOf<List<WeatherPlace>>(emptyList()) }
     var tempUnit by remember { mutableStateOf(TemperatureUnit.CELSIUS) }
     var isSaving by remember { mutableStateOf(value = false) }
@@ -160,21 +163,24 @@ private fun WidgetConfigScreen(
     LaunchedEffect(appWidgetId) {
         savedPlaces = runCatching { loadSavedPlaces() }.getOrDefault(emptyList())
         tempUnit = runCatching { loadTempUnit() }.getOrDefault(TemperatureUnit.CELSIUS)
-        val glanceId = runCatching {
-            GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
-        }.getOrNull()
-        if (glanceId != null) {
-            val prefs = runCatching {
-                getAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId)
+        if (!hasInitializedPrefs) {
+            val glanceId = runCatching {
+                GlanceAppWidgetManager(context).getGlanceIdBy(appWidgetId)
             }.getOrNull()
-            if (prefs != null) {
-                val existing = WidgetPrefsKeys.readState(prefs)
-                selectedShape = existing.shape
-                selectedTheme = existing.theme
-                selectedThemeMode = existing.themeMode
-                selectedSizePercent = existing.sizePercent
-                selectedPlaceId = existing.configuredPlaceId
+            if (glanceId != null) {
+                val prefs = runCatching {
+                    getAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId)
+                }.getOrNull()
+                if (prefs != null) {
+                    val existing = WidgetPrefsKeys.readState(prefs)
+                    selectedShape = existing.shape
+                    selectedTheme = existing.theme
+                    selectedThemeMode = existing.themeMode
+                    selectedSizePercent = existing.sizePercent
+                    selectedPlaceId = existing.configuredPlaceId
+                }
             }
+            hasInitializedPrefs = true
         }
     }
 
@@ -238,6 +244,7 @@ private fun WidgetConfigScreen(
                     .background(MaterialTheme.colorScheme.surface)
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Button(
                     onClick = {
@@ -277,17 +284,25 @@ private fun WidgetConfigScreen(
                         }
                     },
                     enabled = !isSaving,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth(),
                 ) {
                     Text(if (isSaving) "Applying…" else "Save Widget")
                 }
             }
         },
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .consumeWindowInsets(innerPadding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -656,6 +671,7 @@ private fun WidgetConfigScreen(
                     }
                 }
             }
+        }
         }
     }
 }
