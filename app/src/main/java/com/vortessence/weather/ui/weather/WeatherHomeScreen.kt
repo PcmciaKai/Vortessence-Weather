@@ -831,6 +831,7 @@ private fun WeatherPlacePage(
                                             cardColor = skyCardColor,
                                             contentColor = skyContentColor,
                                             secondaryContentColor = skySecondaryColor,
+                                            current = snapshot.current,
                                             errorBandMode = errorBandMode,
                                             use24HourOverride = use24Hour,
                                             localeOverride = locale,

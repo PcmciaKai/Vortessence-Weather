@@ -62,6 +62,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vortessence.weather.core.model.CurrentWeather
 import com.vortessence.weather.core.model.EnsembleValue
 import com.vortessence.weather.core.model.ErrorBandMode
 import com.vortessence.weather.core.model.HourlyPoint
@@ -105,6 +106,7 @@ fun HourlyEnsembleGraphCard(
     contentColor: Color,
     secondaryContentColor: Color,
     modifier: Modifier = Modifier,
+    current: CurrentWeather? = null,
     errorBandMode: ErrorBandMode = ErrorBandMode.MIN_MAX,
     use24HourOverride: Boolean? = null,
     localeOverride: Locale? = null,
@@ -112,10 +114,13 @@ fun HourlyEnsembleGraphCard(
     var selectedTab by rememberSaveable { mutableStateOf(HourlyMetricTab.TEMPERATURE) }
     var horizonHours by rememberSaveable { mutableIntStateOf(24) }
 
-    val visiblePoints = remember(hourly, nowEpochSec, horizonHours) {
-        val currentBucket = Math.floorDiv(nowEpochSec, 3600L) * 3600L
-        val upcoming = hourly.filter { it.epochSec >= currentBucket }
-        upcoming.ifEmpty { hourly }.take(horizonHours)
+    val visiblePoints = remember(hourly, current, nowEpochSec, horizonHours) {
+        selectVisibleHourlyPoints(
+            hourly = hourly,
+            current = current,
+            nowEpochSec = nowEpochSec,
+            horizonHours = horizonHours,
+        )
     }
 
     if (visiblePoints.isEmpty()) return
@@ -1599,6 +1604,47 @@ internal fun DrawScope.drawPrecipBarsAndWhiskers(
 
 private const val HOURLY_WHISKER_MIN_MM = 0.05
 private val HOURLY_CHART_PAD_DP = 22.dp
+
+/**
+ * Slices up to [horizonHours] hourly points starting at the floored hour bucket of [nowEpochSec]
+ * (falling back to [hourly] if none remain). When [current] is provided and index 0 falls within
+ * an hour of [nowEpochSec], aligns index 0 ("Now") to [current]'s shared conditions and timestamp
+ * so the anchor matches the headline and current-metrics cards. Precipitation probability and
+ * volume stay on the hourly forecast bucket because [CurrentWeather] has no probability and live
+ * observations may use short-window extrapolated rain rates.
+ */
+internal fun selectVisibleHourlyPoints(
+    hourly: List<HourlyPoint>,
+    current: CurrentWeather?,
+    nowEpochSec: Long,
+    horizonHours: Int,
+): List<HourlyPoint> {
+    val currentBucket = Math.floorDiv(nowEpochSec, 3600L) * 3600L
+    val upcoming = hourly.filter { it.epochSec >= currentBucket }
+    val sliced = upcoming.ifEmpty { hourly }.take(horizonHours)
+    if (current == null || sliced.isEmpty()) return sliced
+    val first = sliced[0]
+    if (abs(first.epochSec - nowEpochSec) >= 3600L) return sliced
+
+    val alignedFirst = first.copy(
+        epochSec = nowEpochSec,
+        condition = current.condition,
+        isDay = current.isDay,
+        temperatureC = current.temperatureC,
+        apparentTemperatureC = current.apparentTemperatureC,
+        windSpeedKmh = current.windSpeedKmh ?: first.windSpeedKmh,
+        windGustKmh = current.windGustKmh ?: first.windGustKmh,
+        windDirectionDeg = current.windDirectionDeg ?: first.windDirectionDeg,
+        uvIndex = current.uvIndex ?: first.uvIndex,
+        surfacePressureHpa = current.surfacePressureHpa ?: first.surfacePressureHpa,
+    )
+    return buildList(sliced.size) {
+        add(alignedFirst)
+        for (i in 1 until sliced.size) {
+            add(sliced[i])
+        }
+    }
+}
 
 internal fun computeAnchorIndices(count: Int, desiredCount: Int): List<Int> {
     if (count <= 0) return emptyList()
