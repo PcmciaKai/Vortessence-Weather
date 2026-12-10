@@ -29,10 +29,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.data.radar.RainViewerRadarClient
 import com.vortessence.weather.data.radar.SlippyTileCache
 import com.vortessence.weather.ui.adaptive.handPointer
+import com.vortessence.weather.ui.settings.AttributionNotices
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
 import kotlinx.coroutines.CancellationException
 import java.util.Locale
@@ -152,6 +154,15 @@ fun RadarPreviewCard(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = AttributionNotices.RADAR_ATTRIBUTION,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                    ),
+                    color = contentColor.copy(alpha = 0.72f),
+                )
             }
         }
     }

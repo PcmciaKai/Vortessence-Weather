@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.GridTrackSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,6 +97,9 @@ import com.vortessence.weather.core.model.WarningSeverity
 import com.vortessence.weather.core.model.WeatherWarning
 import com.vortessence.weather.data.ensemble.WeightedEnsembleCombiner
 import com.vortessence.weather.data.science.MeteorologyMath
+import com.vortessence.weather.ui.adaptive.handPointer
+import com.vortessence.weather.ui.settings.AttributionNotices
+import com.vortessence.weather.ui.settings.openExternalUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -290,6 +295,7 @@ fun WarningsDetailSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                     val timeRange = listOfNotNull(
+                        warning.effectiveEpochSec?.let { "Issued ${TimeFormatHelper.formatTime(it, timezoneId, use24Hour, locale)}" },
                         warning.onsetEpochSec?.let { "From ${TimeFormatHelper.formatTime(it, timezoneId, use24Hour, locale)}" },
                         warning.expiresEpochSec?.let { "Until ${TimeFormatHelper.formatTime(it, timezoneId, use24Hour, locale)}" },
                     ).joinToString("  •  ")
@@ -320,6 +326,50 @@ fun WarningsDetailSheet(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+
+            val hasMeteoAlarm = warnings.any {
+                (it.webUrl?.contains("meteoalarm.org", ignoreCase = true) == true) ||
+                    it.issuer.contains("MeteoAlarm", ignoreCase = true)
+            }
+            val hasBrightSkyDwd = warnings.any {
+                (it.webUrl?.contains("dwd.de", ignoreCase = true) == true) ||
+                    it.issuer.contains("Bright Sky", ignoreCase = true) ||
+                    it.issuer.contains("DWD", ignoreCase = true)
+            }
+            if (hasMeteoAlarm) {
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = AttributionNotices.METEO_ALARM_DISCLAIMER,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = { openExternalUrl(context, AttributionNotices.METEO_ALARM_URL) },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        modifier = Modifier.handPointer(),
+                    ) {
+                        Text("Open www.meteoalarm.org", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            if (hasBrightSkyDwd) {
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = AttributionNotices.DWD_WARNING_DISCLAIMER,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = { openExternalUrl(context, AttributionNotices.DWD_URL) },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        modifier = Modifier.handPointer(),
+                    ) {
+                        Text("Open www.dwd.de", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

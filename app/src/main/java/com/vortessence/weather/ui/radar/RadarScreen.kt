@@ -96,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vortessence.weather.R
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.data.radar.RadarFrame
@@ -111,6 +112,7 @@ import com.vortessence.weather.ui.adaptive.GrabbingPointerIcon
 import com.vortessence.weather.ui.adaptive.WaitPointerIcon
 import com.vortessence.weather.ui.adaptive.handPointer
 import com.vortessence.weather.ui.adaptive.isFreshKeyDown
+import com.vortessence.weather.ui.settings.AttributionNotices
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -989,9 +991,9 @@ private fun RadarTimelineContent(
                     maxLines = 1,
                 )
                 val scopeLabel = if (timeline?.hasForecastFrames == true) {
-                    "Past & Forecast • Esri / OSM / RainViewer"
+                    "Past & Forecast"
                 } else {
-                    "Past 2h • Esri / OSM / RainViewer"
+                    "Past 2h"
                 }
                 Text(
                     text = scopeLabel,
@@ -1012,6 +1014,17 @@ private fun RadarTimelineContent(
                 )
             }
         }
+
+        Text(
+            text = AttributionNotices.RADAR_ATTRIBUTION,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

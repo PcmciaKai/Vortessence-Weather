@@ -136,10 +136,12 @@ class WarningService(
                     instruction = instruction?.takeIf { it.isNotBlank() },
                     severity = parseSeverity(alert.severity),
                     eventType = event,
-                    issuer = "Deutscher Wetterdienst (DWD)",
+                    // Omit direct DWD warning source credit when immediate push delivery is not guaranteed.
+                    issuer = "Weather alert via Bright Sky (periodic refresh)",
                     effectiveEpochSec = parseIsoEpoch(alert.effective),
                     onsetEpochSec = parseIsoEpoch(alert.onset),
                     expiresEpochSec = parseIsoEpoch(alert.expires),
+                    webUrl = "https://www.dwd.de/",
                 )
             }
         }
@@ -160,6 +162,7 @@ class WarningService(
                     effectiveEpochSec = parseIsoEpoch(p.effective),
                     onsetEpochSec = parseIsoEpoch(p.onset),
                     expiresEpochSec = parseIsoEpoch(p.expires),
+                    webUrl = "https://www.weather.gov/",
                 )
             }
         }
@@ -179,6 +182,9 @@ class WarningService(
             var areaDesc = ""
             var severity = ""
             var event = ""
+            var sent = ""
+            var published = ""
+            var updated = ""
             var onset = ""
             var expires = ""
             var sender = ""
@@ -196,6 +202,9 @@ class WarningService(
                             areaDesc = ""
                             severity = ""
                             event = ""
+                            sent = ""
+                            published = ""
+                            updated = ""
                             onset = ""
                             expires = ""
                             sender = ""
@@ -213,6 +222,9 @@ class WarningService(
                                 "cap:areadesc", "areadesc" -> areaDesc += text
                                 "cap:severity", "severity" -> severity += text
                                 "cap:event", "event" -> event += text
+                                "cap:sent", "sent" -> sent += text
+                                "published" -> published += text
+                                "updated" -> updated += text
                                 "cap:onset", "onset" -> onset += text
                                 "cap:expires", "expires" -> expires += text
                                 "author", "name" -> if (sender.isEmpty()) sender += text
@@ -228,6 +240,9 @@ class WarningService(
                                 (place.adminRegion != null && areaDesc.contains(place.adminRegion, ignoreCase = true))
                             if (matchesArea && title.isNotBlank()) {
                                 val locale = Locale.getDefault()
+                                val issuedIso = sent.trim()
+                                    .ifBlank { published.trim() }
+                                    .ifBlank { updated.trim() }
                                 warnings += WeatherWarning(
                                     id = id.trim().ifBlank { "meteoalarm_${title.hashCode()}" },
                                     title = capitalizeSentenceStart(event.trim().ifBlank { title.trim() }, locale),
@@ -235,9 +250,11 @@ class WarningService(
                                     description = summary.trim(),
                                     severity = parseSeverity(severity.trim()),
                                     eventType = event.trim(),
-                                    issuer = sender.trim().ifBlank { "MeteoAlarm" },
+                                    issuer = sender.trim().ifBlank { "EUMETNET – MeteoAlarm" },
+                                    effectiveEpochSec = parseIsoEpoch(issuedIso),
                                     onsetEpochSec = parseIsoEpoch(onset.trim()),
                                     expiresEpochSec = parseIsoEpoch(expires.trim()),
+                                    webUrl = "https://www.meteoalarm.org/",
                                 )
                             }
                         }

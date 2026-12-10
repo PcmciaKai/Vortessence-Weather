@@ -35,7 +35,7 @@ class NetworkClient(context: Context) {
     }
 
     val userAgent: String =
-        "VortessenceWeather/${BuildConfig.VERSION_NAME} (Android; FOSS; https://github.com/vortessence/weather)"
+        "VortessenceWeather/${BuildConfig.VERSION_NAME} (Android; FOSS; https://github.com/PcmciaKai/Vortessence-Weather)"
 
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()

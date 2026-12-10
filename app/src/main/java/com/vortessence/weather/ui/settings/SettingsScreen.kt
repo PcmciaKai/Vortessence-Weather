@@ -515,6 +515,13 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                // 6. About, Data Sources & Open-Source Licenses
+                item(key = "about_licenses", contentType = "settings_about") {
+                    SettingsSectionCard(title = "About & Licenses") {
+                        AboutAndLicensesSection()
+                    }
+                }
             }
         }
     }
