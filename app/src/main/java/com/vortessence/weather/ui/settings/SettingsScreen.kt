@@ -1,5 +1,7 @@
 package com.vortessence.weather.ui.settings
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
@@ -25,6 +28,8 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -43,15 +49,41 @@ import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.delay
 import com.vortessence.weather.R
 import com.vortessence.weather.core.model.AqiScale
 import com.vortessence.weather.core.model.ErrorBandMode
@@ -66,10 +98,13 @@ import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.UserSettings
 import com.vortessence.weather.core.model.VisibilityUnit
 import com.vortessence.weather.core.model.WarningSourcePreference
+import com.vortessence.weather.core.model.WeatherPanelId
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WindSpeedUnit
 import com.vortessence.weather.ui.adaptive.AdaptivePlainTooltip
 import com.vortessence.weather.ui.adaptive.FormFactorPreviews
+import com.vortessence.weather.ui.adaptive.GrabPointerIcon
+import com.vortessence.weather.ui.adaptive.GrabbingPointerIcon
 import com.vortessence.weather.ui.adaptive.handPointer
 import com.vortessence.weather.ui.theme.WeatherTheme
 import com.vortessence.weather.ui.weather.components.PollenAllergyEditorContent
@@ -89,6 +124,10 @@ fun SettingsScreen(
     onSetWarningSource: (WarningSourcePreference) -> Unit,
     onUpdateUnits: ((UnitPreferences) -> UnitPreferences) -> Unit,
     onUpdatePollenSensitivities: ((Map<PollenType, PollenSensitivity>) -> Map<PollenType, PollenSensitivity>) -> Unit,
+    onSetPanelOrder: (List<WeatherPanelId>) -> Unit,
+    onMovePanel: (WeatherPanelId, Int) -> Unit,
+    onTogglePanelVisibility: (WeatherPanelId, Boolean) -> Unit,
+    onResetPanelLayout: () -> Unit,
     onSetReducedMotion: (Boolean) -> Unit,
     onSetBackgroundRefresh: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -97,6 +136,8 @@ fun SettingsScreen(
     val isDefaultEnsemble = (activeWeights == UserSettings.DEFAULT_PROVIDER_WEIGHTS) &&
         (settings.errorBandMode == ErrorBandMode.MIN_MAX) &&
         settings.lineageBalancing
+    var draggingPanel by remember { mutableStateOf<WeatherPanelId?>(null) }
+    var panelResetNonce by remember { mutableIntStateOf(0) }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val gridState = rememberLazyStaggeredGridState()
     val backLabel = stringResource(R.string.action_back)
@@ -140,6 +181,7 @@ fun SettingsScreen(
             LazyVerticalStaggeredGrid(
                 state = gridState,
                 columns = StaggeredGridCells.Adaptive(minSize = 400.dp),
+                userScrollEnabled = (draggingPanel == null),
                 modifier = Modifier
                     .widthIn(max = 1280.dp)
                     .fillMaxSize(),
@@ -273,11 +315,48 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. Regional Weather Warnings Priority
+                // 2. Forecast Panel Order & Visibility
+                item(key = "panels", contentType = "settings_panels") {
+                    val canResetPanels = !settings.isDefaultPanelLayout && (draggingPanel == null)
+                    SettingsSectionCard(
+                        title = "Forecast Panels",
+                        subtitle = "Drag handles or use arrows to reorder panels on the weather screen. Toggle a switch to hide a panel.",
+                        headerAction = {
+                            TextButton(
+                                onClick = {
+                                    panelResetNonce++
+                                    onResetPanelLayout()
+                                },
+                                enabled = canResetPanels,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.handPointer(enabled = canResetPanels),
+                            ) {
+                                Text("Reset defaults")
+                            }
+                        },
+                    ) {
+                        PanelOrderEditor(
+                            orderedPanels = settings.normalizedPanelOrder,
+                            hiddenPanels = settings.hiddenPanels,
+                            resetNonce = panelResetNonce,
+                            onDraggingPanelChange = { draggingPanel = it },
+                            onSetPanelOrder = onSetPanelOrder,
+                            onMovePanel = onMovePanel,
+                            onTogglePanelVisibility = onTogglePanelVisibility,
+                        )
+                    }
+                }
+
+                // 3. Regional Weather Warnings Priority
                 item(key = "warnings", contentType = "settings_warnings") {
+                    val warningsHidden = WeatherPanelId.WARNINGS in settings.hiddenPanels
                     SettingsSectionCard(
                         title = "Weather Warnings Source",
-                        subtitle = "Automatic selects DWD (Germany), NOAA/NWS (US), or MeteoAlarm (Europe) based on the viewed location.",
+                        subtitle = if (warningsHidden) {
+                            "Hidden in Forecast Panels — re-enable it above to display alerts and resume checking warning feeds."
+                        } else {
+                            "Automatic selects DWD (Germany), NOAA/NWS (US), or MeteoAlarm (Europe) based on the viewed location."
+                        },
                     ) {
                         WarningSourcePreference.entries.forEach { option ->
                             val isSelected = settings.warningSource == option
@@ -361,11 +440,16 @@ fun SettingsScreen(
                     }
                 }
 
-                // 4. Pollen Allergy Profile
+                // 5. Pollen Allergy Profile
                 item(key = "pollen_allergies", contentType = "settings_pollen") {
+                    val pollenHidden = WeatherPanelId.POLLEN in settings.hiddenPanels
                     SettingsSectionCard(
                         title = "Pollen Allergy Profile",
-                        subtitle = "Choose pollen you react to for a personal 0–100 index. Default is Moderate — adjust only if you know a pollen hits you harder or lighter. Leave all off to view overall pollen.",
+                        subtitle = if (pollenHidden) {
+                            "Hidden in Forecast Panels — your selections are preserved if you re-enable the pollen panel."
+                        } else {
+                            "Choose pollen you react to for a personal 0–100 index. Default is Moderate — adjust only if you know a pollen hits you harder or lighter. Leave all off to view overall pollen."
+                        },
                         headerAction = if (settings.pollenSensitivities.isNotEmpty()) {
                             {
                                 TextButton(
@@ -545,6 +629,287 @@ private fun <T> UnitChipGroup(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PanelOrderEditor(
+    orderedPanels: List<WeatherPanelId>,
+    hiddenPanels: Set<WeatherPanelId>,
+    resetNonce: Int,
+    onDraggingPanelChange: (WeatherPanelId?) -> Unit,
+    onSetPanelOrder: (List<WeatherPanelId>) -> Unit,
+    onMovePanel: (WeatherPanelId, Int) -> Unit,
+    onTogglePanelVisibility: (WeatherPanelId, Boolean) -> Unit,
+) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val rowSpacingPx = with(density) { 4.dp.toPx() }
+    val latestOrderedPanels by rememberUpdatedState(orderedPanels)
+    // Local MutableState so pointer callbacks observe drag ownership synchronously without
+    // waiting for recomposition from the hoisted SettingsScreen state.
+    var activeDragPanel by remember { mutableStateOf<WeatherPanelId?>(null) }
+    var draggedOrder by remember { mutableStateOf(orderedPanels) }
+    var pendingCommittedOrder by remember { mutableStateOf<List<WeatherPanelId>?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeightsPx = remember { mutableStateMapOf<WeatherPanelId, Int>() }
+
+    LaunchedEffect(orderedPanels) {
+        if (orderedPanels == pendingCommittedOrder) {
+            pendingCommittedOrder = null
+        }
+        if (activeDragPanel == null) {
+            draggedOrder = orderedPanels
+        }
+    }
+
+    LaunchedEffect(resetNonce) {
+        if (resetNonce > 0) {
+            pendingCommittedOrder = null
+            if (activeDragPanel == null) {
+                draggedOrder = latestOrderedPanels
+            }
+        }
+    }
+
+    LaunchedEffect(pendingCommittedOrder) {
+        if (pendingCommittedOrder != null) {
+            delay(500.milliseconds)
+            pendingCommittedOrder = null
+        }
+    }
+
+    val moveBy: (WeatherPanelId, Int) -> Unit = { target, delta ->
+        if (activeDragPanel == null) {
+            val baseOrder = pendingCommittedOrder ?: latestOrderedPanels
+            val moved = UserSettings.movePanel(baseOrder, target, delta)
+            if (moved != baseOrder) {
+                pendingCommittedOrder = moved
+                onMovePanel(target, delta)
+            }
+        }
+    }
+
+    val displayedOrder = when {
+        activeDragPanel != null -> draggedOrder
+        pendingCommittedOrder != null -> pendingCommittedOrder!!
+        else -> orderedPanels
+    }
+    val moveUpTooltip = stringResource(R.string.action_move_up)
+    val moveDownTooltip = stringResource(R.string.action_move_down)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        displayedOrder.forEachIndexed { index, panel ->
+            key(panel) {
+                val isEnabled = panel !in hiddenPanels
+                val isDragging = activeDragPanel == panel
+                val canMoveUp = (activeDragPanel == null) && (index > 0)
+                val canMoveDown = (activeDragPanel == null) && (index < displayedOrder.lastIndex)
+                val moveUpDesc = stringResource(R.string.action_move_panel_up, panel.displayName)
+                val moveDownDesc = stringResource(R.string.action_move_panel_down, panel.displayName)
+                val dragDesc = stringResource(R.string.action_drag_panel, panel.displayName)
+
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = if (isDragging) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    shadowElevation = if (isDragging) 4.dp else 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDragging) dragOffsetY else 0f
+                        }
+                        .onSizeChanged { rowHeightsPx[panel] = it.height },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 0.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 28.dp, height = 40.dp)
+                                .pointerHoverIcon(if (isDragging) GrabbingPointerIcon else GrabPointerIcon)
+                                .semantics { contentDescription = dragDesc }
+                                .pointerInput(panel) {
+                                    var dragStartOrder = latestOrderedPanels
+                                    try {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                if (activeDragPanel != null) return@detectVerticalDragGestures
+                                                dragStartOrder = pendingCommittedOrder ?: latestOrderedPanels
+                                                draggedOrder = dragStartOrder
+                                                pendingCommittedOrder = null
+                                                dragOffsetY = 0f
+                                                activeDragPanel = panel
+                                                onDraggingPanelChange(panel)
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                if (activeDragPanel != panel) return@detectVerticalDragGestures
+                                                change.consume()
+                                                dragOffsetY += dragAmount
+                                                var idx = draggedOrder.indexOf(panel)
+                                                if (idx < 0) return@detectVerticalDragGestures
+                                                val selfHeight = (rowHeightsPx[panel] ?: 1).toFloat()
+                                                while ((dragOffsetY > 0f) && (idx < draggedOrder.lastIndex)) {
+                                                    val nextPanel = draggedOrder[idx + 1]
+                                                    val step = ((rowHeightsPx[nextPanel]?.toFloat() ?: selfHeight) + rowSpacingPx)
+                                                        .coerceAtLeast(1f)
+                                                    if (dragOffsetY > (step * 0.55f)) {
+                                                        draggedOrder = UserSettings.movePanel(draggedOrder, idx, idx + 1)
+                                                        dragOffsetY -= step
+                                                        idx++
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    } else {
+                                                        break
+                                                    }
+                                                }
+                                                while ((dragOffsetY < 0f) && (idx > 0)) {
+                                                    val prevPanel = draggedOrder[idx - 1]
+                                                    val step = ((rowHeightsPx[prevPanel]?.toFloat() ?: selfHeight) + rowSpacingPx)
+                                                        .coerceAtLeast(1f)
+                                                    if (dragOffsetY < -(step * 0.55f)) {
+                                                        draggedOrder = UserSettings.movePanel(draggedOrder, idx, idx - 1)
+                                                        dragOffsetY += step
+                                                        idx--
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    } else {
+                                                        break
+                                                    }
+                                                }
+                                                if ((idx == 0) && (dragOffsetY < 0f)) dragOffsetY = 0f
+                                                if ((idx == draggedOrder.lastIndex) && (dragOffsetY > 0f)) dragOffsetY = 0f
+                                            },
+                                            onDragEnd = {
+                                                if (activeDragPanel != panel) return@detectVerticalDragGestures
+                                                val finalOrder = draggedOrder
+                                                activeDragPanel = null
+                                                onDraggingPanelChange(null)
+                                                dragOffsetY = 0f
+                                                if (finalOrder != dragStartOrder) {
+                                                    pendingCommittedOrder = finalOrder
+                                                    onSetPanelOrder(finalOrder)
+                                                } else if (dragStartOrder != latestOrderedPanels) {
+                                                    pendingCommittedOrder = dragStartOrder
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (activeDragPanel != panel) return@detectVerticalDragGestures
+                                                activeDragPanel = null
+                                                onDraggingPanelChange(null)
+                                                dragOffsetY = 0f
+                                                draggedOrder = dragStartOrder
+                                                pendingCommittedOrder = dragStartOrder.takeIf { it != latestOrderedPanels }
+                                            },
+                                        )
+                                    } finally {
+                                        if (activeDragPanel == panel) {
+                                            activeDragPanel = null
+                                            dragOffsetY = 0f
+                                            draggedOrder = dragStartOrder
+                                            pendingCommittedOrder = dragStartOrder.takeIf { it != latestOrderedPanels }
+                                            onDraggingPanelChange(null)
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DragHandleGlyph(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                    alpha = if (isEnabled || isDragging) 0.78f else 0.35f,
+                                ),
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
+                                .alpha(if (isEnabled || isDragging) 1f else 0.48f),
+                        ) {
+                            Text(
+                                text = panel.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = panel.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 36.dp) {
+                            AdaptivePlainTooltip(text = moveUpTooltip) {
+                                IconButton(
+                                    onClick = { moveBy(panel, -1) },
+                                    enabled = canMoveUp,
+                                    modifier = Modifier
+                                        .size(width = 36.dp, height = 40.dp)
+                                        .handPointer(enabled = canMoveUp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowUp,
+                                        contentDescription = moveUpDesc,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+
+                            AdaptivePlainTooltip(text = moveDownTooltip) {
+                                IconButton(
+                                    onClick = { moveBy(panel, 1) },
+                                    enabled = canMoveDown,
+                                    modifier = Modifier
+                                        .size(width = 36.dp, height = 40.dp)
+                                        .handPointer(enabled = canMoveDown),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = moveDownDesc,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.size(4.dp))
+
+                        Switch(
+                            checked = isEnabled,
+                            enabled = activeDragPanel == null,
+                            onCheckedChange = { checked -> onTogglePanelVisibility(panel, checked) },
+                            modifier = Modifier.handPointer(enabled = activeDragPanel == null),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DragHandleGlyph(color: Color) {
+    Canvas(modifier = Modifier.size(width = 12.dp, height = 18.dp)) {
+        val radius = size.minDimension * 0.13f
+        val leftX = size.width * 0.28f
+        val rightX = size.width * 0.72f
+        val rowFractions = floatArrayOf(0.18f, 0.50f, 0.82f)
+        for (frac in rowFractions) {
+            val y = size.height * frac
+            drawCircle(color = color, radius = radius, center = Offset(leftX, y))
+            drawCircle(color = color, radius = radius, center = Offset(rightX, y))
+        }
+    }
+}
+
 @FormFactorPreviews
 @Composable
 private fun SettingsScreenFormFactorPreview() {
@@ -559,6 +924,10 @@ private fun SettingsScreenFormFactorPreview() {
             onSetWarningSource = {},
             onUpdateUnits = {},
             onUpdatePollenSensitivities = {},
+            onSetPanelOrder = {},
+            onMovePanel = { _, _ -> },
+            onTogglePanelVisibility = { _, _ -> },
+            onResetPanelLayout = {},
             onSetReducedMotion = {},
             onSetBackgroundRefresh = {},
             onBack = {},

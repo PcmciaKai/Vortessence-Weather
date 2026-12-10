@@ -11,6 +11,7 @@ import com.vortessence.weather.core.model.PollenType
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.UserSettings
 import com.vortessence.weather.core.model.WarningSourcePreference
+import com.vortessence.weather.core.model.WeatherPanelId
 import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WeatherSnapshot
@@ -24,7 +25,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -95,7 +95,7 @@ class WeatherViewModel(
     init {
         observeSettings()
         observeSavedPlaces()
-        observeProviderConfigChanges()
+        observeFetchConfigChanges()
     }
 
     private fun observeSettings() {
@@ -143,33 +143,53 @@ class WeatherViewModel(
         }
     }
 
-    private fun observeProviderConfigChanges() {
+    private fun observeFetchConfigChanges() {
         viewModelScope.launch {
+            var previous: WeatherFetchConfig? = null
+            var lastVisibleWarningSource: WarningSourcePreference? = null
             settingsRepository.settings
                 .map {
-                    Triple(
-                        it.activeProviderWeights,
-                        it.warningSource,
-                        it.lineageBalancing,
+                    WeatherFetchConfig(
+                        activeProviderWeights = it.activeProviderWeights,
+                        warningSource = it.warningSource,
+                        lineageBalancing = it.lineageBalancing,
+                        shouldFetchAirQualityData = it.shouldFetchAirQualityData,
+                        shouldFetchWarnings = it.shouldFetchWarnings,
                     )
                 }
                 .distinctUntilChanged()
-                .drop(1)
-                .collect {
-                    val state = _uiState.value
-                    val preview = state.previewPlace
-                    val primary = state.activeHomePlaces.firstOrNull()
-                    val keepIds = setOfNotNull(preview?.id, primary?.id)
-                    // Clear stale in-memory states for other pager pages so swiping reloads them
-                    _uiState.update { current ->
-                        current.copy(
-                            weatherByPlaceId = current.weatherByPlaceId.filterKeys { it in keepIds },
-                        )
+                .collect { current ->
+                    val prev = previous
+                    previous = current
+                    if ((prev != null) && shouldRefreshForFetchConfig(prev, current, lastVisibleWarningSource)) {
+                        refreshActiveAndInvalidateOthers()
                     }
-                    preview?.let { loadWeather(it, forceRefresh = true, persistToCache = false) }
-                    primary?.let { loadWeather(it, forceRefresh = true, persistToCache = true) }
+                    if (current.shouldFetchWarnings) {
+                        lastVisibleWarningSource = current.warningSource
+                    }
                 }
         }
+    }
+
+    private fun refreshActiveAndInvalidateOthers() {
+        val state = _uiState.value
+        val preview = state.previewPlace
+        val primary = state.activeHomePlaces.firstOrNull()
+        val keepIds = setOfNotNull(preview?.id, primary?.id)
+        // Cancel stale in-flight fetches and clear cached in-memory states for other pager pages
+        // so returning/swiping reloads them under the updated fetch configuration.
+        for ((placeId, job) in inFlightLoads) {
+            if (placeId !in keepIds) {
+                job.cancel()
+            }
+        }
+        _uiState.update { current ->
+            current.copy(
+                weatherByPlaceId = current.weatherByPlaceId.filterKeys { it in keepIds },
+            )
+        }
+        preview?.let { loadWeather(it, forceRefresh = true, persistToCache = false) }
+        primary?.let { loadWeather(it, forceRefresh = true, persistToCache = true) }
     }
 
     /**
@@ -551,6 +571,22 @@ class WeatherViewModel(
         viewModelScope.launch { settingsRepository.updatePollenSensitivities(transform) }
     }
 
+    fun setPanelOrder(order: List<WeatherPanelId>) {
+        viewModelScope.launch { settingsRepository.setPanelOrder(order) }
+    }
+
+    fun movePanel(panel: WeatherPanelId, delta: Int) {
+        viewModelScope.launch { settingsRepository.movePanel(panel, delta) }
+    }
+
+    fun togglePanelVisibility(panel: WeatherPanelId, visible: Boolean) {
+        viewModelScope.launch { settingsRepository.setPanelVisible(panel, visible) }
+    }
+
+    fun resetPanelLayout() {
+        viewModelScope.launch { settingsRepository.resetPanelDefaults() }
+    }
+
     fun setReducedMotion(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setReducedMotion(enabled) }
     }
@@ -559,7 +595,31 @@ class WeatherViewModel(
         viewModelScope.launch { settingsRepository.setBackgroundRefreshEnabled(enabled) }
     }
 
+    internal data class WeatherFetchConfig(
+        val activeProviderWeights: Map<WeatherProviderId, Double>,
+        val warningSource: WarningSourcePreference,
+        val lineageBalancing: Boolean,
+        val shouldFetchAirQualityData: Boolean,
+        val shouldFetchWarnings: Boolean,
+    )
+
     companion object {
+        internal fun shouldRefreshForFetchConfig(
+            previous: WeatherFetchConfig,
+            current: WeatherFetchConfig,
+            lastVisibleWarningSource: WarningSourcePreference?,
+        ): Boolean {
+            val providersChanged = (current.activeProviderWeights != previous.activeProviderWeights) ||
+                (current.lineageBalancing != previous.lineageBalancing)
+            val airQualityReenabled = !previous.shouldFetchAirQualityData && current.shouldFetchAirQualityData
+            val warningsNeedRefresh = current.shouldFetchWarnings && if (current.warningSource == WarningSourcePreference.OFF) {
+                (lastVisibleWarningSource != null) && (lastVisibleWarningSource != WarningSourcePreference.OFF)
+            } else {
+                !previous.shouldFetchWarnings || (current.warningSource != lastVisibleWarningSource)
+            }
+            return providersChanged || airQualityReenabled || warningsNeedRefresh
+        }
+
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

@@ -407,6 +407,10 @@ fun WeatherApp(container: AppContainer) {
                             onSetWarningSource = viewModel::setWarningSource,
                             onUpdateUnits = viewModel::updateUnits,
                             onUpdatePollenSensitivities = viewModel::updatePollenSensitivities,
+                            onSetPanelOrder = viewModel::setPanelOrder,
+                            onMovePanel = viewModel::movePanel,
+                            onTogglePanelVisibility = viewModel::togglePanelVisibility,
+                            onResetPanelLayout = viewModel::resetPanelLayout,
                             onSetReducedMotion = viewModel::setReducedMotion,
                             onSetBackgroundRefresh = viewModel::setBackgroundRefreshEnabled,
                             onBack = dropUnlessResumed {

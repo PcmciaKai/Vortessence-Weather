@@ -14,6 +14,7 @@ import com.vortessence.weather.core.model.PollenType
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.UserSettings
 import com.vortessence.weather.core.model.WarningSourcePreference
+import com.vortessence.weather.core.model.WeatherPanelId
 import com.vortessence.weather.core.model.WeatherProviderId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -88,6 +89,28 @@ class SettingsRepository(
         current.copy(pollenSensitivities = transform(current.pollenSensitivities))
     }
 
+    suspend fun setPanelOrder(order: List<WeatherPanelId>) = update {
+        it.copy(panelOrder = UserSettings.normalizePanelOrder(order))
+    }
+
+    suspend fun movePanel(panel: WeatherPanelId, delta: Int) = update { current ->
+        current.copy(
+            panelOrder = UserSettings.movePanel(current.normalizedPanelOrder, panel, delta),
+        )
+    }
+
+    suspend fun setPanelVisible(panel: WeatherPanelId, visible: Boolean) = update { current ->
+        val nextHidden = if (visible) current.hiddenPanels - panel else current.hiddenPanels + panel
+        current.copy(hiddenPanels = nextHidden)
+    }
+
+    suspend fun resetPanelDefaults() = update {
+        it.copy(
+            panelOrder = UserSettings.DEFAULT_PANEL_ORDER,
+            hiddenPanels = emptySet(),
+        )
+    }
+
     suspend fun setReducedMotion(enabled: Boolean) = update { it.copy(reducedMotion = enabled) }
 
     suspend fun setBackgroundRefreshEnabled(enabled: Boolean) = update {
@@ -104,7 +127,10 @@ class SettingsRepository(
         val validWeights = settings.providerWeights
             .filterValues { it.isFinite() && it > 0.0 }
             .ifEmpty { UserSettings.DEFAULT_PROVIDER_WEIGHTS }
-        return settings.copy(providerWeights = validWeights)
+        return settings.copy(
+            providerWeights = validWeights,
+            panelOrder = UserSettings.normalizePanelOrder(settings.panelOrder),
+        )
     }
 
     companion object {

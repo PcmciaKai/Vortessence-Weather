@@ -1,5 +1,6 @@
 package com.vortessence.weather.core.model
 
+import com.vortessence.weather.ui.weather.WeatherViewModel
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -213,5 +214,97 @@ class WeatherModelsTest {
                 ),
             ).hasSpread,
         )
+    }
+
+    @Test
+    fun panelOrderNormalizesMovesAndFiltersVisibility() {
+        val defaults = UserSettings()
+        assertEquals(WeatherPanelId.entries, defaults.normalizedPanelOrder)
+        assertEquals(WeatherPanelId.entries, defaults.visiblePanels)
+        assertEquals(true, defaults.isDefaultPanelLayout)
+        assertEquals(true, defaults.shouldFetchAirQualityData)
+        assertEquals(true, defaults.shouldFetchWarnings)
+
+        val partialWithDuplicates = listOf(
+            WeatherPanelId.RADAR,
+            WeatherPanelId.HOURLY,
+            WeatherPanelId.RADAR,
+        )
+        val normalized = UserSettings.normalizePanelOrder(partialWithDuplicates)
+        assertEquals(WeatherPanelId.entries.size, normalized.size)
+        assertEquals(WeatherPanelId.RADAR, normalized[0])
+        assertEquals(WeatherPanelId.HOURLY, normalized[1])
+        assertEquals(WeatherPanelId.WARNINGS, normalized[2])
+
+        val moved = UserSettings.movePanel(defaults.panelOrder, fromIndex = 4, toIndex = 1)
+        assertEquals(WeatherPanelId.RADAR, moved[1])
+        assertEquals(WeatherPanelId.CORE_METRICS, moved[2])
+        assertEquals(normalized, UserSettings.movePanel(partialWithDuplicates, fromIndex = 2, toIndex = 2))
+        assertEquals(defaults.panelOrder, UserSettings.movePanel(defaults.panelOrder, fromIndex = -1, toIndex = 2))
+        assertEquals(defaults.panelOrder, UserSettings.movePanel(defaults.panelOrder, fromIndex = 0, toIndex = 99))
+
+        val aqiOnlyHidden = UserSettings(hiddenPanels = setOf(WeatherPanelId.AIR_QUALITY))
+        assertEquals(true, aqiOnlyHidden.shouldFetchAirQualityData)
+        assertFalse(aqiOnlyHidden.isDefaultPanelLayout)
+        assertFalse(WeatherPanelId.AIR_QUALITY in aqiOnlyHidden.visiblePanels)
+
+        val aqiAndPollenAndWarningsHidden = UserSettings(
+            panelOrder = moved,
+            hiddenPanels = setOf(
+                WeatherPanelId.AIR_QUALITY,
+                WeatherPanelId.POLLEN,
+                WeatherPanelId.WARNINGS,
+            ),
+        )
+        assertFalse(aqiAndPollenAndWarningsHidden.shouldFetchAirQualityData)
+        assertFalse(aqiAndPollenAndWarningsHidden.shouldFetchWarnings)
+        assertEquals(WeatherPanelId.entries.size - 3, aqiAndPollenAndWarningsHidden.visiblePanels.size)
+
+        val roundTripped = json.decodeFromString<UserSettings>(json.encodeToString(aqiAndPollenAndWarningsHidden))
+        assertEquals(aqiAndPollenAndWarningsHidden.normalizedPanelOrder, roundTripped.normalizedPanelOrder)
+        assertEquals(aqiAndPollenAndWarningsHidden.hiddenPanels, roundTripped.hiddenPanels)
+
+        val step1 = UserSettings.movePanel(defaults.panelOrder, WeatherPanelId.WARNINGS, delta = 1)
+        val step2 = UserSettings.movePanel(step1, WeatherPanelId.WARNINGS, delta = 1)
+        assertEquals(WeatherPanelId.WARNINGS, step2[2])
+        assertEquals(defaults.panelOrder, UserSettings.movePanel(defaults.panelOrder, WeatherPanelId.WARNINGS, delta = -1))
+        assertEquals(defaults.panelOrder, UserSettings.movePanel(defaults.panelOrder, WeatherPanelId.SUN_MOON, delta = 1))
+
+        val legacyDecoded = json.decodeFromString<UserSettings>("""{"reducedMotion":true}""")
+        assertEquals(UserSettings.DEFAULT_PANEL_ORDER, legacyDecoded.normalizedPanelOrder)
+        assertEquals(emptySet<WeatherPanelId>(), legacyDecoded.hiddenPanels)
+    }
+
+    @Test
+    fun fetchConfigRefreshAvoidsRedundantCallsAndClearsStaleWarnings() {
+        val base = WeatherViewModel.WeatherFetchConfig(
+            activeProviderWeights = UserSettings.DEFAULT_PROVIDER_WEIGHTS,
+            warningSource = WarningSourcePreference.AUTO,
+            lineageBalancing = true,
+            shouldFetchAirQualityData = true,
+            shouldFetchWarnings = true,
+        )
+
+        // Hiding panels never triggers a refresh
+        val hiddenWarn = base.copy(shouldFetchWarnings = false)
+        assertFalse(WeatherViewModel.shouldRefreshForFetchConfig(base, hiddenWarn, WarningSourcePreference.AUTO))
+        val hiddenAqi = base.copy(shouldFetchAirQualityData = false)
+        assertFalse(WeatherViewModel.shouldRefreshForFetchConfig(base, hiddenAqi, WarningSourcePreference.AUTO))
+
+        // Changing warning source while hidden does not trigger a refresh
+        val hiddenWarnOff = hiddenWarn.copy(warningSource = WarningSourcePreference.OFF)
+        assertFalse(WeatherViewModel.shouldRefreshForFetchConfig(hiddenWarn, hiddenWarnOff, WarningSourcePreference.AUTO))
+
+        // Re-enabling warnings with OFF still refreshes if previously fetched with AUTO (clears stale banner)
+        val visibleWarnOff = hiddenWarnOff.copy(shouldFetchWarnings = true)
+        assertTrue(WeatherViewModel.shouldRefreshForFetchConfig(hiddenWarnOff, visibleWarnOff, WarningSourcePreference.AUTO))
+
+        // Re-enabling warnings with OFF does NOT refresh when warnings were already OFF or never visible
+        assertFalse(WeatherViewModel.shouldRefreshForFetchConfig(hiddenWarnOff, visibleWarnOff, WarningSourcePreference.OFF))
+        assertFalse(WeatherViewModel.shouldRefreshForFetchConfig(hiddenWarnOff, visibleWarnOff, null))
+
+        // Re-enabling warnings with an active source or re-enabling AQI triggers a refresh
+        assertTrue(WeatherViewModel.shouldRefreshForFetchConfig(hiddenWarn, base, WarningSourcePreference.AUTO))
+        assertTrue(WeatherViewModel.shouldRefreshForFetchConfig(hiddenAqi, base, WarningSourcePreference.AUTO))
     }
 }

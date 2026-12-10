@@ -107,8 +107,10 @@ import com.vortessence.weather.core.model.SunMoonData
 import com.vortessence.weather.core.model.TimestampValue
 import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.UnitPreferences
+import com.vortessence.weather.core.model.UserSettings
 import com.vortessence.weather.core.model.WarningSeverity
 import com.vortessence.weather.core.model.WeatherCondition
+import com.vortessence.weather.core.model.WeatherPanelId
 import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WeatherSnapshot
@@ -198,11 +200,14 @@ fun WeatherHomeScreen(
         onDisplayedPlaceChanged(place)
     }
 
-    // Ensure displayed page loads when user swipes between saved places
-    LaunchedEffect(displayedPlace?.id, state.requestedPlaceId) {
+    val isDisplayedPlaceMissing = (displayedPlace != null) &&
+        (state.weatherByPlaceId[displayedPlace.id] == null)
+
+    // Ensure displayed page loads when user swipes between saved places or its state is invalidated
+    LaunchedEffect(displayedPlace?.id, state.requestedPlaceId, isDisplayedPlaceMissing) {
         if (state.requestedPlaceId != null) return@LaunchedEffect
         val place = displayedPlace ?: return@LaunchedEffect
-        if (state.weatherByPlaceId[place.id] == null) {
+        if (isDisplayedPlaceMissing) {
             onLoadPlace(place, false)
         }
     }
@@ -259,6 +264,8 @@ fun WeatherHomeScreen(
                             units = state.settings.units,
                             errorBandMode = state.settings.errorBandMode,
                             pollenSensitivities = state.settings.pollenSensitivities,
+                            panelOrder = state.settings.normalizedPanelOrder,
+                            hiddenPanels = state.settings.hiddenPanels,
                             radarClient = radarClient,
                             tileCache = tileCache,
                             isPreview = true,
@@ -303,6 +310,8 @@ fun WeatherHomeScreen(
                             units = state.settings.units,
                             errorBandMode = state.settings.errorBandMode,
                             pollenSensitivities = state.settings.pollenSensitivities,
+                            panelOrder = state.settings.normalizedPanelOrder,
+                            hiddenPanels = state.settings.hiddenPanels,
                             radarClient = radarClient,
                             tileCache = tileCache,
                             isPreview = false,
@@ -472,6 +481,8 @@ private fun WeatherPlacePage(
     units: UnitPreferences,
     errorBandMode: ErrorBandMode,
     pollenSensitivities: Map<PollenType, PollenSensitivity>,
+    panelOrder: List<WeatherPanelId> = UserSettings.DEFAULT_PANEL_ORDER,
+    hiddenPanels: Set<WeatherPanelId> = emptySet(),
     radarClient: RainViewerRadarClient?,
     tileCache: SlippyTileCache?,
     isPreview: Boolean,
@@ -608,7 +619,20 @@ private fun WeatherPlacePage(
                     "Data sources: " + snapshot.activeProviders.joinToString(" • ") { it.displayName }
                 }
 
-                if (showWarningsSheet && snapshot.warnings.isNotEmpty()) {
+                val visiblePanels = remember(panelOrder, hiddenPanels) {
+                    UserSettings.normalizePanelOrder(panelOrder).filterNot { it in hiddenPanels }
+                }
+                val showWarningsPanel = WeatherPanelId.WARNINGS in visiblePanels
+                val showPollenPanel = WeatherPanelId.POLLEN in visiblePanels
+
+                LaunchedEffect(showWarningsPanel) {
+                    if (!showWarningsPanel) showWarningsSheet = false
+                }
+                LaunchedEffect(showPollenPanel) {
+                    if (!showPollenPanel) showPollenAllergySheet = false
+                }
+
+                if (showWarningsSheet && showWarningsPanel && snapshot.warnings.isNotEmpty()) {
                     WarningsDetailSheet(
                         warnings = snapshot.warnings,
                         timezoneId = snapshot.timezoneId,
@@ -617,7 +641,7 @@ private fun WeatherPlacePage(
                     )
                 }
 
-                if (showPollenAllergySheet) {
+                if (showPollenAllergySheet && showPollenPanel) {
                     PollenAllergySheet(
                         sensitivities = pollenSensitivities,
                         onUpdateSensitivities = onUpdatePollenSensitivities,
@@ -763,139 +787,152 @@ private fun WeatherPlacePage(
                             )
                         }
 
-                        // Weather Warnings Banner
-                        if (snapshot.warnings.isNotEmpty()) {
-                            item(
-                                key = "warnings",
-                                contentType = "warnings",
-                                span = StaggeredGridItemSpan.FullLine,
-                            ) {
-                                WeatherWarningsBanner(
-                                    warnings = snapshot.warnings,
-                                    onClick = { showWarningsSheet = true },
-                                )
-                            }
-                        }
+                        // User-ordered, toggleable forecast panels
+                        for (panel in visiblePanels) {
+                            when (panel) {
+                                WeatherPanelId.WARNINGS -> {
+                                    if (snapshot.warnings.isNotEmpty()) {
+                                        item(
+                                            key = "warnings",
+                                            contentType = "warnings",
+                                            span = StaggeredGridItemSpan.FullLine,
+                                        ) {
+                                            WeatherWarningsBanner(
+                                                warnings = snapshot.warnings,
+                                                onClick = { showWarningsSheet = true },
+                                            )
+                                        }
+                                    }
+                                }
 
-                        // Compact Core Current Conditions (Humidity, colored UV, Wind, Pressure + unfoldable details)
-                        item(
-                            key = "core_metrics",
-                            contentType = "core_metrics",
-                            span = StaggeredGridItemSpan.FullLine,
-                        ) {
-                            CompactCurrentMetricsCard(
-                                current = snapshot.current,
-                                units = units,
-                                cardColor = skyCardColor,
-                                contentColor = skyContentColor,
-                                secondaryContentColor = skySecondaryColor,
-                            )
-                        }
+                                WeatherPanelId.CORE_METRICS -> {
+                                    item(
+                                        key = "core_metrics",
+                                        contentType = "core_metrics",
+                                        span = StaggeredGridItemSpan.FullLine,
+                                    ) {
+                                        CompactCurrentMetricsCard(
+                                            current = snapshot.current,
+                                            units = units,
+                                            cardColor = skyCardColor,
+                                            contentColor = skyContentColor,
+                                            secondaryContentColor = skySecondaryColor,
+                                        )
+                                    }
+                                }
 
-                        // Swipeable Hourly Ensemble Graph
-                        item(key = "hourly", contentType = "hourly") {
-                            HourlyEnsembleGraphCard(
-                                hourly = snapshot.hourly,
-                                nowEpochSec = snapshot.fetchedAtEpochSec,
-                                timezoneId = snapshot.timezoneId,
-                                units = units,
-                                cardColor = skyCardColor,
-                                contentColor = skyContentColor,
-                                secondaryContentColor = skySecondaryColor,
-                                errorBandMode = errorBandMode,
-                                use24HourOverride = use24Hour,
-                                localeOverride = locale,
-                            )
-                        }
+                                WeatherPanelId.HOURLY -> {
+                                    item(key = "hourly", contentType = "hourly") {
+                                        HourlyEnsembleGraphCard(
+                                            hourly = snapshot.hourly,
+                                            nowEpochSec = snapshot.fetchedAtEpochSec,
+                                            timezoneId = snapshot.timezoneId,
+                                            units = units,
+                                            cardColor = skyCardColor,
+                                            contentColor = skyContentColor,
+                                            secondaryContentColor = skySecondaryColor,
+                                            errorBandMode = errorBandMode,
+                                            use24HourOverride = use24Hour,
+                                            localeOverride = locale,
+                                        )
+                                    }
+                                }
 
-                        // Swipeable Daily Forecast & Range Bars
-                        item(key = "daily", contentType = "daily") {
-                            DailyForecastCard(
-                                daily = visibleDaily,
-                                todayDateIso = todayIso,
-                                units = units,
-                                cardColor = skyCardColor,
-                                contentColor = skyContentColor,
-                                secondaryContentColor = skySecondaryColor,
-                                errorBandMode = errorBandMode,
-                                localeOverride = locale,
-                            )
-                        }
+                                WeatherPanelId.DAILY -> {
+                                    item(key = "daily", contentType = "daily") {
+                                        DailyForecastCard(
+                                            daily = visibleDaily,
+                                            todayDateIso = todayIso,
+                                            units = units,
+                                            cardColor = skyCardColor,
+                                            contentColor = skyContentColor,
+                                            secondaryContentColor = skySecondaryColor,
+                                            errorBandMode = errorBandMode,
+                                            localeOverride = locale,
+                                        )
+                                    }
+                                }
 
-                        // Static Rain Radar Preview Card (non-moving by default; tap for full animation)
-                        item(key = "radar_entry", contentType = "radar_entry") {
-                            RadarPreviewCard(
-                                latitude = place.latitude,
-                                longitude = place.longitude,
-                                timezoneId = snapshot.timezoneId,
-                                units = units,
-                                radarClient = radarClient,
-                                tileCache = tileCache,
-                                cardColor = skyCardColor,
-                                contentColor = skyContentColor,
-                                refreshKey = snapshot.fetchedAtEpochSec,
-                                onClick = onOpenRadar,
-                                use24HourOverride = use24Hour,
-                                localeOverride = locale,
-                            )
-                        }
+                                WeatherPanelId.RADAR -> {
+                                    item(key = "radar_entry", contentType = "radar_entry") {
+                                        RadarPreviewCard(
+                                            latitude = place.latitude,
+                                            longitude = place.longitude,
+                                            timezoneId = snapshot.timezoneId,
+                                            units = units,
+                                            radarClient = radarClient,
+                                            tileCache = tileCache,
+                                            cardColor = skyCardColor,
+                                            contentColor = skyContentColor,
+                                            refreshKey = snapshot.fetchedAtEpochSec,
+                                            onClick = onOpenRadar,
+                                            use24HourOverride = use24Hour,
+                                            localeOverride = locale,
+                                        )
+                                    }
+                                }
 
-                        // Air Quality Panel (with 24h hourly trend)
-                        snapshot.airQuality?.let { aqi ->
-                            item(key = "aqi", contentType = "aqi") {
-                                AirQualityCard(
-                                    airQuality = aqi,
-                                    nowEpochSec = snapshot.fetchedAtEpochSec,
-                                    timezoneId = snapshot.timezoneId,
-                                    units = units,
-                                    cardColor = skyCardColor,
-                                    contentColor = skyContentColor,
-                                    secondaryContentColor = skySecondaryColor,
-                                    use24HourOverride = use24Hour,
-                                    localeOverride = locale,
-                                )
-                            }
-                        }
+                                WeatherPanelId.AIR_QUALITY -> {
+                                    snapshot.airQuality?.let { aqi ->
+                                        item(key = "aqi", contentType = "aqi") {
+                                            AirQualityCard(
+                                                airQuality = aqi,
+                                                nowEpochSec = snapshot.fetchedAtEpochSec,
+                                                timezoneId = snapshot.timezoneId,
+                                                units = units,
+                                                cardColor = skyCardColor,
+                                                contentColor = skyContentColor,
+                                                secondaryContentColor = skySecondaryColor,
+                                                use24HourOverride = use24Hour,
+                                                localeOverride = locale,
+                                            )
+                                        }
+                                    }
+                                }
 
-                        // Pollen & Personal Allergy Index Panel
-                        snapshot.pollen?.let { pollen ->
-                            item(key = "pollen", contentType = "pollen") {
-                                PollenCard(
-                                    pollen = pollen,
-                                    nowEpochSec = snapshot.fetchedAtEpochSec,
-                                    timezoneId = snapshot.timezoneId,
-                                    units = units,
-                                    pollenSensitivities = pollenSensitivities,
-                                    onEditAllergies = { showPollenAllergySheet = true },
-                                    cardColor = skyCardColor,
-                                    contentColor = skyContentColor,
-                                    secondaryContentColor = skySecondaryColor,
-                                    todayDateIsoOverride = todayIso,
-                                    use24HourOverride = use24Hour,
-                                    localeOverride = locale,
-                                )
-                            }
-                        }
+                                WeatherPanelId.POLLEN -> {
+                                    snapshot.pollen?.let { pollen ->
+                                        item(key = "pollen", contentType = "pollen") {
+                                            PollenCard(
+                                                pollen = pollen,
+                                                nowEpochSec = snapshot.fetchedAtEpochSec,
+                                                timezoneId = snapshot.timezoneId,
+                                                units = units,
+                                                pollenSensitivities = pollenSensitivities,
+                                                onEditAllergies = { showPollenAllergySheet = true },
+                                                cardColor = skyCardColor,
+                                                contentColor = skyContentColor,
+                                                secondaryContentColor = skySecondaryColor,
+                                                todayDateIsoOverride = todayIso,
+                                                use24HourOverride = use24Hour,
+                                                localeOverride = locale,
+                                            )
+                                        }
+                                    }
+                                }
 
-                        // Sun, Twilight (Golden/Blue Hour & Civil/Nautical/Astro) & Moon Panel
-                        snapshot.sunMoon?.let { sunMoon ->
-                            item(key = "sun_moon", contentType = "sun_moon") {
-                                SunMoonCard(
-                                    sunMoon = sunMoon,
-                                    latitude = place.latitude,
-                                    longitude = place.longitude,
-                                    nowEpochSec = snapshot.fetchedAtEpochSec,
-                                    timezoneId = snapshot.timezoneId,
-                                    units = units,
-                                    cardColor = skyCardColor,
-                                    contentColor = skyContentColor,
-                                    secondaryContentColor = skySecondaryColor,
-                                    tomorrowDaily = snapshot.daily.getOrNull(todayIdx + 1),
-                                    dayAfterTomorrowDaily = snapshot.daily.getOrNull(todayIdx + 2),
-                                    use24HourOverride = use24Hour,
-                                    localeOverride = locale,
-                                    liveNowEpochSecOverride = liveNowEpochSec,
-                                )
+                                WeatherPanelId.SUN_MOON -> {
+                                    snapshot.sunMoon?.let { sunMoon ->
+                                        item(key = "sun_moon", contentType = "sun_moon") {
+                                            SunMoonCard(
+                                                sunMoon = sunMoon,
+                                                latitude = place.latitude,
+                                                longitude = place.longitude,
+                                                nowEpochSec = snapshot.fetchedAtEpochSec,
+                                                timezoneId = snapshot.timezoneId,
+                                                units = units,
+                                                cardColor = skyCardColor,
+                                                contentColor = skyContentColor,
+                                                secondaryContentColor = skySecondaryColor,
+                                                tomorrowDaily = snapshot.daily.getOrNull(todayIdx + 1),
+                                                dayAfterTomorrowDaily = snapshot.daily.getOrNull(todayIdx + 2),
+                                                use24HourOverride = use24Hour,
+                                                localeOverride = locale,
+                                                liveNowEpochSecOverride = liveNowEpochSec,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 

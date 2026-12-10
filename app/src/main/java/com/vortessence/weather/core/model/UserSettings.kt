@@ -112,6 +112,48 @@ enum class PollenSensitivity(
     SEVERE("Severe", 1.35),
 }
 
+/**
+ * Ordered, toggleable forecast panels rendered on the main weather screen beneath the hero header.
+ */
+@Serializable
+enum class WeatherPanelId(
+    val displayName: String,
+    val description: String,
+) {
+    WARNINGS(
+        displayName = "Weather Warnings",
+        description = "Official severe weather alerts when active",
+    ),
+    CORE_METRICS(
+        displayName = "Current Conditions",
+        description = "Humidity, UV index, wind, pressure & details",
+    ),
+    HOURLY(
+        displayName = "Hourly Forecast",
+        description = "24h and 48h ensemble forecast graph",
+    ),
+    DAILY(
+        displayName = "7-Day Forecast",
+        description = "Daily temperature, rain & wind ranges",
+    ),
+    RADAR(
+        displayName = "Rain Radar",
+        description = "Map preview opening the animated radar",
+    ),
+    AIR_QUALITY(
+        displayName = "Air Quality",
+        description = "AQI rating and 24-hour trend",
+    ),
+    POLLEN(
+        displayName = "Pollen & Allergies",
+        description = "Personal allergy index and pollen forecast",
+    ),
+    SUN_MOON(
+        displayName = "Sun & Moon",
+        description = "Daylight arc, twilight phases & moon",
+    ),
+}
+
 @Serializable
 data class UserSettings(
     val locationMode: LocationMode = LocationMode.FIXED_PLACE,
@@ -122,6 +164,8 @@ data class UserSettings(
     val warningSource: WarningSourcePreference = WarningSourcePreference.AUTO,
     val units: UnitPreferences = UnitPreferences(),
     val pollenSensitivities: Map<PollenType, PollenSensitivity> = emptyMap(),
+    val panelOrder: List<WeatherPanelId> = DEFAULT_PANEL_ORDER,
+    val hiddenPanels: Set<WeatherPanelId> = emptySet(),
     val reducedMotion: Boolean = false,
     val backgroundRefreshEnabled: Boolean = true,
 ) {
@@ -129,7 +173,77 @@ data class UserSettings(
     val activeProviderWeights: Map<WeatherProviderId, Double> =
         providerWeights.filterValues { it.isFinite() && it > 0.0 }.ifEmpty { DEFAULT_PROVIDER_WEIGHTS }
 
+    @kotlinx.serialization.Transient
+    val normalizedPanelOrder: List<WeatherPanelId> = normalizePanelOrder(panelOrder)
+
+    @kotlinx.serialization.Transient
+    val visiblePanels: List<WeatherPanelId> = normalizedPanelOrder.filterNot { it in hiddenPanels }
+
+    @kotlinx.serialization.Transient
+    val isDefaultPanelLayout: Boolean =
+        (normalizedPanelOrder == DEFAULT_PANEL_ORDER) && hiddenPanels.isEmpty()
+
+    @kotlinx.serialization.Transient
+    val shouldFetchAirQualityData: Boolean =
+        (WeatherPanelId.AIR_QUALITY !in hiddenPanels) || (WeatherPanelId.POLLEN !in hiddenPanels)
+
+    @kotlinx.serialization.Transient
+    val shouldFetchWarnings: Boolean = WeatherPanelId.WARNINGS !in hiddenPanels
+
     companion object {
+        val DEFAULT_PANEL_ORDER: List<WeatherPanelId> = WeatherPanelId.entries
+
+        /**
+         * Preserves the caller's ordering without duplicates and appends any newly introduced or
+         * missing [WeatherPanelId] entries in their canonical default order.
+         */
+        fun normalizePanelOrder(order: List<WeatherPanelId>): List<WeatherPanelId> {
+            val result = LinkedHashSet<WeatherPanelId>(WeatherPanelId.entries.size)
+            for (panel in order) {
+                result.add(panel)
+            }
+            for (panel in WeatherPanelId.entries) {
+                result.add(panel)
+            }
+            return result.toList()
+        }
+
+        /**
+         * Returns a normalized panel order with the entry at [fromIndex] moved to [toIndex],
+         * or the normalized input unchanged when indices are equal or out of bounds.
+         */
+        fun movePanel(
+            order: List<WeatherPanelId>,
+            fromIndex: Int,
+            toIndex: Int,
+        ): List<WeatherPanelId> {
+            val normalized = normalizePanelOrder(order)
+            if ((fromIndex == toIndex) ||
+                (fromIndex !in normalized.indices) ||
+                (toIndex !in normalized.indices)
+            ) {
+                return normalized
+            }
+            val mutable = normalized.toMutableList()
+            val moved = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, moved)
+            return mutable
+        }
+
+        /**
+         * Returns a normalized panel order with [panel] shifted by [delta] slots relative to its
+         * current index, avoiding stale-index swaps across rapid consecutive moves.
+         */
+        fun movePanel(
+            order: List<WeatherPanelId>,
+            panel: WeatherPanelId,
+            delta: Int,
+        ): List<WeatherPanelId> {
+            val normalized = normalizePanelOrder(order)
+            val fromIndex = normalized.indexOf(panel)
+            if (fromIndex < 0) return normalized
+            return movePanel(normalized, fromIndex, fromIndex + delta)
+        }
         /**
          * Recommended multi-lineage ensemble enabled by default.
          * - Core global backbone: ECMWF IFS HRES (9 km), UKMO, DWD ICON, NOAA GFS, Canada GEM,

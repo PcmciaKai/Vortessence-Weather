@@ -3,6 +3,7 @@ package com.vortessence.weather.data
 import com.vortessence.weather.core.location.NativeLocationProvider
 import com.vortessence.weather.core.model.LocationMode
 import com.vortessence.weather.core.model.UserSettings
+import com.vortessence.weather.core.model.WarningSourcePreference
 import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherProviderId
 import com.vortessence.weather.core.model.WeatherSnapshot
@@ -196,22 +197,30 @@ class WeatherRepository(
             }
 
             val aqiJob = async {
-                try {
-                    airQualityClient.fetch(place)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+                if (!settings.shouldFetchAirQualityData) {
                     AirQualityBundle(airQuality = null, pollen = null)
+                } else {
+                    try {
+                        airQualityClient.fetch(place)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        AirQualityBundle(airQuality = null, pollen = null)
+                    }
                 }
             }
 
             val warningsJob = async {
-                try {
-                    warningService.fetchWarnings(place, settings.warningSource, nowEpochSec)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+                if (!settings.shouldFetchWarnings) {
                     emptyList()
+                } else {
+                    try {
+                        warningService.fetchWarnings(place, settings.warningSource, nowEpochSec)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
                 }
             }
 
@@ -316,7 +325,13 @@ class WeatherRepository(
         val providerSig = settings.activeProviderWeights.entries
             .sortedBy { it.key.id }
             .joinToString(",") { (id, weight) -> "${id.id}=$weight" }
-        return "$placeId|$providerSig|median_sd|lb=${settings.lineageBalancing}|${settings.warningSource.name}"
+        val effectiveWarningSource = if (settings.shouldFetchWarnings) {
+            settings.warningSource
+        } else {
+            WarningSourcePreference.OFF
+        }
+        val aqiFlag = if (settings.shouldFetchAirQualityData) "" else "|no_aqi"
+        return "$placeId|$providerSig|median_sd|lb=${settings.lineageBalancing}|${effectiveWarningSource.name}$aqiFlag"
     }
 
     companion object {
