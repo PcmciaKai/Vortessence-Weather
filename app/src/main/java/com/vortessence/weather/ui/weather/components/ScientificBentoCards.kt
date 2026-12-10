@@ -96,6 +96,8 @@ import com.vortessence.weather.data.science.MeteorologyMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.PI
@@ -397,7 +399,7 @@ fun CompactCurrentMetricsCard(
                     modifier = Modifier.fillMaxWidth(),
                     secondaryContentColor = secondaryContentColor,
                 ) {
-                    val uvVal = current.uvIndex?.weightedMean
+                    val uvVal = current.uvIndex?.weightedMean?.takeIf { it.isFinite() }
                     val uvTint = uvColor(uvVal)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -409,7 +411,7 @@ fun CompactCurrentMetricsCard(
                             }
                         }
                         Text(
-                            text = uvVal?.let { String.format(locale, "%.1f", it) } ?: "--",
+                            text = uvVal?.let { formatUvValue(it, locale) } ?: "--",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = if (uvVal != null) uvTint else contentColor,
@@ -626,13 +628,25 @@ private fun CompactMetricCell(
     }
 }
 
-internal fun uvColor(uv: Double?): Color = when {
-    uv == null -> Color(0xFFB0BEC5)
-    uv < 3.0 -> Color(0xFF66BB6A)   // Low - Green
-    uv < 6.0 -> Color(0xFFFFD54F)   // Moderate - Yellow
-    uv < 8.0 -> Color(0xFFFFA726)   // High - Orange
-    uv < 11.0 -> Color(0xFFEF5350)  // Very High - Red
-    else -> Color(0xFFCE93D8)       // Extreme - Purple
+internal fun roundUvTenth(uv: Double): Double {
+    if (!uv.isFinite()) return uv
+    return BigDecimal.valueOf(uv.coerceAtLeast(0.0))
+        .setScale(1, RoundingMode.HALF_UP)
+        .toDouble()
+}
+
+internal fun formatUvValue(uv: Double, locale: Locale): String =
+    String.format(locale, "%.1f", roundUvTenth(uv))
+
+internal fun uvColor(uv: Double?): Color {
+    val display = uv?.takeIf { it.isFinite() }?.let(::roundUvTenth) ?: return Color(0xFFB0BEC5)
+    return when {
+        display < 3.0 -> Color(0xFF66BB6A)   // Low - Green
+        display < 6.0 -> Color(0xFFFFD54F)   // Moderate - Yellow
+        display < 8.0 -> Color(0xFFFFA726)   // High - Orange
+        display < 11.0 -> Color(0xFFEF5350)  // Very High - Red
+        else -> Color(0xFFCE93D8)            // Extreme - Purple
+    }
 }
 
 @Composable
@@ -760,9 +774,15 @@ fun AirQualityCard(
                     brush = AqiScaleBrush,
                     cornerRadius = r,
                 )
-                val markerX = (fraction.coerceIn(0f, 1f) * size.width).coerceIn(6f, size.width - 6f)
-                drawCircle(color = Color.White, radius = 7f, center = Offset(markerX, size.height / 2f))
-                drawCircle(color = Color(0xFF1A1F29), radius = 4f, center = Offset(markerX, size.height / 2f))
+                val outerRadius = minOf(2.5.dp.toPx(), size.height * 0.5f, size.width * 0.5f)
+                val innerRadius = outerRadius * (4f / 7f)
+                val markerX = if (size.width <= outerRadius * 2f) {
+                    size.width * 0.5f
+                } else {
+                    (fraction.coerceIn(0f, 1f) * size.width).coerceIn(outerRadius, size.width - outerRadius)
+                }
+                drawCircle(color = Color.White, radius = outerRadius, center = Offset(markerX, size.height / 2f))
+                drawCircle(color = Color(0xFF1A1F29), radius = innerRadius, center = Offset(markerX, size.height / 2f))
             }
 
             // Interactive 24h Hourly AQI development graph

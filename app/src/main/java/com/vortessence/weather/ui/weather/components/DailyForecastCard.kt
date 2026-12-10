@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -106,7 +107,7 @@ fun DailyForecastCard(
             add(DailyMetricTab.TEMPERATURE)
             add(DailyMetricTab.PRECIPITATION)
             if (daily.any { it.windSpeedMaxKmh != null }) add(DailyMetricTab.WIND)
-            if (daily.any { it.uvIndexMax != null }) add(DailyMetricTab.UV)
+            if (daily.any { it.uvIndexMax?.weightedMean?.isFinite() == true }) add(DailyMetricTab.UV)
         }
     }
 
@@ -166,7 +167,9 @@ fun DailyForecastCard(
     }
     val reserveAmountSpreadLine = remember(daily, activeTab, errorBandMode, units.precipitation, locale) {
         activeTab == DailyMetricTab.PRECIPITATION && daily.any { day ->
-            day.precipitationProbabilityMaxPercent?.hasSpread == true &&
+            formatEnsembleSpreadRange(day.precipitationProbabilityMaxPercent, errorBandMode) { value ->
+                formatDailyTabValue(value, DailyMetricTab.PRECIPITATION, units, locale)
+            } != null &&
                 formatPrecipSpreadRange(
                     ensemble = day.precipitationSumMm,
                     errorBandMode = errorBandMode,
@@ -373,9 +376,9 @@ private fun DailyScrubbedReadout(
                         "$spd$dir$gust"
                     }
                     DailyMetricTab.UV -> {
-                        val uv = day.uvIndexMax?.weightedMean
+                        val uv = day.uvIndexMax?.weightedMean?.takeIf { it.isFinite() }
                         if (uv != null) {
-                            "UV ${String.format(locale, "%.1f", uv)} • ${uvSeverityLabel(uv)}"
+                            "UV ${formatUvValue(uv, locale)} • ${uvSeverityLabel(uv)}"
                         } else {
                             "UV --"
                         }
@@ -417,7 +420,10 @@ private fun DailyScrubbedReadout(
         } else {
             val ensemble = dailyEnsembleForTab(day, tab)
             val precipAmountEnsemble = if (tab == DailyMetricTab.PRECIPITATION) day.precipitationSumMm else null
-            val showPrimarySpread = (ensemble != null) && ensemble.hasSpread
+            val primaryRangeText = formatEnsembleSpreadRange(ensemble, errorBandMode) { value ->
+                formatDailyTabValue(value, tab, units, locale)
+            }
+            val showPrimarySpread = primaryRangeText != null
             val amountRangeText = if (tab == DailyMetricTab.PRECIPITATION) {
                 formatPrecipSpreadRange(
                     ensemble = precipAmountEnsemble,
@@ -449,11 +455,9 @@ private fun DailyScrubbedReadout(
                             modifier = Modifier.clearAndSetSemantics {},
                         )
                     }
-                    if (showPrimarySpread) {
-                        val low = ensemble.bandLower(errorBandMode)
-                        val high = ensemble.bandUpper(errorBandMode)
+                    if (primaryRangeText != null) {
                         Text(
-                            text = "${formatDailyTabValue(low, tab, units, locale)} – ${formatDailyTabValue(high, tab, units, locale)}",
+                            text = primaryRangeText,
                             style = MaterialTheme.typography.labelMedium,
                             color = contentColor,
                         )
@@ -680,7 +684,7 @@ private fun DailyChartCanvas(
                 }
             }
             .drawWithCache {
-                if (count == 0) {
+                if (count == 0 || size.width <= 0f || size.height <= 0f) {
                     return@drawWithCache onDrawBehind {}
                 }
                 val gridPadH = 4.dp.toPx()
@@ -894,10 +898,15 @@ private fun DailyChartCanvas(
                     return curveTop + curveH * (1f - norm.toFloat())
                 }
 
-                val colW = size.width / count.coerceAtLeast(1).toFloat()
-                val barWidth = (colW * 0.42f).coerceIn(6f, 24f)
+                val gridLeft = gridPadH
+                val gridRight = (size.width - gridPadH).coerceAtLeast(gridLeft)
+                val barWidth = computeDailyPrecipBarWidth(
+                    totalWidthPx = size.width,
+                    count = count,
+                    gridPadHPx = gridPadH,
+                )
                 val barCorner = CornerRadius(barWidth * 0.4f, barWidth * 0.4f)
-                val precipBars = if (tab == DailyMetricTab.PRECIPITATION) {
+                val precipBars = if (tab == DailyMetricTab.PRECIPITATION && barWidth > 0f) {
                     val maxMm = computePrecipMaxMm(
                         ensembles = daily.asSequence().map { it.precipitationSumMm },
                         errorBandMode = errorBandMode,
@@ -906,7 +915,7 @@ private fun DailyChartCanvas(
                     buildCachedPrecipBars(
                         count = count,
                         maxMm = maxMm,
-                        maxBarPx = axisH * 0.78f,
+                        maxBarPx = curveH * 0.85f,
                         minBarPx = 5f,
                         barMinMm = 0.05,
                         whiskerMinUpperMm = DAILY_WHISKER_MIN_MM,
@@ -922,50 +931,26 @@ private fun DailyChartCanvas(
                     val ev = ensembles[idx]!!
                     ev.bandLower(errorBandMode).isFinite() && ev.bandUpper(errorBandMode).isFinite()
                 }
-                val bandPath = if ((bandIndices.size >= 2) && bandIndices.any { ensembles[it]!!.hasSpread }) {
-                    buildSmoothBandPath(
-                        count = bandIndices.size,
-                        xAt = { i -> xCoords[bandIndices[i]] },
-                        upperYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandUpper(errorBandMode)) },
-                        lowerYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandLower(errorBandMode)) },
-                    )
-                } else null
+                val bandPath = buildSegmentedSmoothBandPath(
+                    indices = bandIndices,
+                    hasSpreadAt = { idx -> ensembles[idx]!!.hasSpread },
+                    xAt = { idx -> xCoords[idx] },
+                    upperYAt = { idx -> yFor(ensembles[idx]!!.bandUpper(errorBandMode)) },
+                    lowerYAt = { idx -> yFor(ensembles[idx]!!.bandLower(errorBandMode)) },
+                )
 
                 val dashedIndices = secondaryValues.indices.filter { secondaryValues[it]?.isFinite() == true }
-                val secPath = if (dashedIndices.size >= 2) {
-                    Path().apply {
-                        val first = dashedIndices.first()
-                        var prevX = xCoords[first]
-                        var prevY = yFor(secondaryValues[first]!!)
-                        moveTo(prevX, prevY)
-                        for (i in 1 until dashedIndices.size) {
-                            val idx = dashedIndices[i]
-                            val x = xCoords[idx]
-                            val y = yFor(secondaryValues[idx]!!)
-                            val cx = (prevX + x) * 0.5f
-                            cubicTo(cx, prevY, cx, y, x, y)
-                            prevX = x
-                            prevY = y
-                        }
-                    }
-                } else null
+                val secPath = buildSegmentedSmoothLinePath(
+                    indices = dashedIndices,
+                    xAt = { idx -> xCoords[idx] },
+                    yAt = { idx -> yFor(secondaryValues[idx]!!) },
+                )
 
-                val linePath = if (validIndices.size >= 2) {
-                    Path().apply {
-                        val first = validIndices.first()
-                        moveTo(xCoords[first], yFor(ensembles[first]!!.weightedMean))
-                        for (i in 1 until validIndices.size) {
-                            val prevIdx = validIndices[i - 1]
-                            val currIdx = validIndices[i]
-                            val x0 = xCoords[prevIdx]
-                            val y0 = yFor(ensembles[prevIdx]!!.weightedMean)
-                            val x1 = xCoords[currIdx]
-                            val y1 = yFor(ensembles[currIdx]!!.weightedMean)
-                            val cx = (x0 + x1) * 0.5f
-                            cubicTo(cx, y0, cx, y1, x1, y1)
-                        }
-                    }
-                } else null
+                val linePath = buildSegmentedSmoothLinePath(
+                    indices = validIndices,
+                    xAt = { idx -> xCoords[idx] },
+                    yAt = { idx -> yFor(ensembles[idx]!!.weightedMean) },
+                )
 
                 val normalStyle = TextStyle(color = indicatorColor.copy(alpha = 0.88f), fontSize = labelFontSize, fontWeight = FontWeight.Medium)
                 val activeStyle = TextStyle(color = indicatorColor, fontSize = activeFontSize, fontWeight = FontWeight.Bold)
@@ -1013,7 +998,7 @@ private fun DailyChartCanvas(
                 }
 
                 val cachedSinglePoints = (0 until count).mapNotNull { i ->
-                    val ev = ensembles.getOrNull(i) ?: return@mapNotNull null
+                    val ev = ensembles.getOrNull(i)?.takeIf { it.weightedMean.isFinite() } ?: return@mapNotNull null
                     val cx = xCoords[i]
                     val cy = yFor(ev.weightedMean)
                     val pointColor = if (tab == DailyMetricTab.UV) uvColor(ev.weightedMean) else primaryColor
@@ -1047,12 +1032,15 @@ private fun DailyChartCanvas(
                 val barNormalColor = primaryColor.copy(alpha = 0.34f)
                 val whiskerNormalColor = primaryColor.copy(alpha = 0.78f)
                 val whiskerSelectedColor = indicatorColor.copy(alpha = 0.92f)
+                val selGlowRadius = 4.dp.toPx()
+                val selRingRadius = 2.dp.toPx()
+                val selInnerRadius = 1.25.dp.toPx()
 
                 onDrawBehind {
                     val activeIdx = latestSelectedIndex.value.coerceIn(0, count - 1)
                     for (step in 0..2) {
                         val y = axisTopY + axisH * (step / 2f)
-                        drawLine(gridColor, Offset(gridPadH, y), Offset(size.width - gridPadH, y), 1.2f)
+                        drawLine(gridColor, Offset(gridLeft, y), Offset(gridRight, y), 1.2f)
                     }
                     val selX = xCoords[activeIdx]
                     drawLine(
@@ -1064,18 +1052,20 @@ private fun DailyChartCanvas(
                     )
 
                     if (precipBars != null) {
-                        drawPrecipBarsAndWhiskers(
-                            bars = precipBars,
-                            xCoords = xCoords,
-                            axisBottomY = axisBottomY,
-                            barWidth = barWidth,
-                            barCorner = barCorner,
-                            activeIndex = activeIdx,
-                            barNormalColor = barNormalColor,
-                            barSelectedColor = barSelectedColor,
-                            whiskerNormalColor = whiskerNormalColor,
-                            whiskerSelectedColor = whiskerSelectedColor,
-                        )
+                        clipRect(left = gridLeft, top = curveTop, right = gridRight, bottom = axisBottomY) {
+                            drawPrecipBarsAndWhiskers(
+                                bars = precipBars,
+                                xCoords = xCoords,
+                                axisBottomY = axisBottomY,
+                                barWidth = barWidth,
+                                barCorner = barCorner,
+                                activeIndex = activeIdx,
+                                barNormalColor = barNormalColor,
+                                barSelectedColor = barSelectedColor,
+                                whiskerNormalColor = whiskerNormalColor,
+                                whiskerSelectedColor = whiskerSelectedColor,
+                            )
+                        }
                     }
 
                     if (bandPath != null) drawPath(bandPath, bandColor)
@@ -1087,9 +1077,9 @@ private fun DailyChartCanvas(
                         val isSelected = pt.idx == activeIdx
                         val center = Offset(pt.cx, pt.cy)
                         if (isSelected) {
-                            drawCircle(pt.pointColor.copy(alpha = 0.30f), 11.5f, center)
-                            drawCircle(indicatorColor, 5.2f, center)
-                            drawCircle(pt.pointColor, 3.2f, center)
+                            drawCircle(pt.pointColor.copy(alpha = 0.30f), selGlowRadius, center)
+                            drawCircle(indicatorColor, selRingRadius, center)
+                            drawCircle(pt.pointColor, selInnerRadius, center)
                         } else {
                             drawCircle(pt.pointColor, 4.0f, center)
                             drawCircle(dotCenterHighlight, 1.8f, center)
@@ -1136,7 +1126,7 @@ private fun formatDailyTabValue(
     DailyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature, decimals = 1, locale = locale)
     DailyMetricTab.PRECIPITATION -> "${value.roundToInt()}%"
     DailyMetricTab.WIND -> UnitFormatter.formatWindSpeed(value, units.windSpeed, locale = locale)
-    DailyMetricTab.UV -> String.format(locale, "%.1f", value)
+    DailyMetricTab.UV -> formatUvValue(value, locale)
 }
 
 private fun formatDailyCompactGraphValue(
@@ -1150,10 +1140,13 @@ private fun formatDailyCompactGraphValue(
     DailyMetricTab.UV -> "${value.roundToInt()}"
 }
 
-internal fun uvSeverityLabel(uv: Double): String = when {
-    uv < 3.0 -> "Low"
-    uv < 6.0 -> "Moderate"
-    uv < 8.0 -> "High"
-    uv < 11.0 -> "Very High"
-    else -> "Extreme"
+internal fun uvSeverityLabel(uv: Double): String {
+    val display = roundUvTenth(uv)
+    return when {
+        display < 3.0 -> "Low"
+        display < 6.0 -> "Moderate"
+        display < 8.0 -> "High"
+        display < 11.0 -> "Very High"
+        else -> "Extreme"
+    }
 }

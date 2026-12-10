@@ -1199,6 +1199,11 @@ private fun WeatherHomeScreenPreview() {
 
     val hourly = List(24) { h ->
         val tBase = 17.0 + kotlin.math.sin((h - 4) / 3.8) * 5.0
+        val uvBase = when {
+            h in 0..9 -> 6.4 * (1.0 - h / 9.0)
+            h in 19..23 -> 6.4 * ((h - 18) / 6.0)
+            else -> 0.0
+        }
         HourlyPoint(
             epochSec = now + h * 3600L,
             condition = if (h in 5..8) WeatherCondition.SLIGHT_RAIN else WeatherCondition.PARTLY_CLOUDY,
@@ -1211,6 +1216,7 @@ private fun WeatherHomeScreenPreview() {
             windGustKmh = ev(32.0 + (h % 8), 28.0 + (h % 6)),
             windDirectionDeg = 250.0,
             surfacePressureHpa = ev(1014.0 - h * 0.2, 1015.0 - h * 0.15),
+            uvIndex = ev(uvBase, (uvBase * 0.94)),
         )
     }
     val daily = List(7) { d ->

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -124,7 +125,7 @@ fun HourlyEnsembleGraphCard(
             add(HourlyMetricTab.TEMPERATURE)
             add(HourlyMetricTab.PRECIPITATION)
             add(HourlyMetricTab.WIND)
-            if (visiblePoints.any { it.uvIndex != null }) add(HourlyMetricTab.UV)
+            if (visiblePoints.any { it.uvIndex?.weightedMean?.isFinite() == true }) add(HourlyMetricTab.UV)
             add(HourlyMetricTab.PRESSURE)
         }
     }
@@ -255,7 +256,9 @@ fun HourlyEnsembleGraphCard(
             }
             val reserveAmountSpreadLine = remember(visiblePoints, activeTab, errorBandMode, units.precipitation, locale) {
                 activeTab == HourlyMetricTab.PRECIPITATION && visiblePoints.any { pt ->
-                    pt.precipitationProbabilityPercent?.hasSpread == true &&
+                    formatEnsembleSpreadRange(pt.precipitationProbabilityPercent, errorBandMode) { value ->
+                        formatTabValue(value, HourlyMetricTab.PRECIPITATION, units, locale)
+                    } != null &&
                         formatPrecipSpreadRange(
                             ensemble = pt.precipitationMm,
                             errorBandMode = errorBandMode,
@@ -288,7 +291,7 @@ fun HourlyEnsembleGraphCard(
                 HourlyMetricTab.PRECIPITATION -> Color(0xFF66B8FF)
                 HourlyMetricTab.WIND -> Color(0xFF7CE8C8)
                 HourlyMetricTab.UV -> Color(0xFFCE93D8)
-                HourlyMetricTab.PRESSURE -> Color(0xFFD5A6FF)
+                HourlyMetricTab.PRESSURE -> Color(0xFF9FA8DA)
             }
             val secondaryLineColor = contentColor.copy(alpha = 0.58f)
             val hasAnySpread = remember(visiblePoints, activeTab) {
@@ -639,9 +642,9 @@ private fun HourlyScrubbedReadout(
                         "$spd $dir$gust"
                     }
                     HourlyMetricTab.UV -> {
-                        val uv = point.uvIndex?.weightedMean
+                        val uv = point.uvIndex?.weightedMean?.takeIf { it.isFinite() }
                         if (uv != null) {
-                            "UV ${String.format(locale, "%.1f", uv)} • ${uvSeverityLabel(uv)}"
+                            "UV ${formatUvValue(uv, locale)} • ${uvSeverityLabel(uv)}"
                         } else {
                             "UV --"
                         }
@@ -665,7 +668,10 @@ private fun HourlyScrubbedReadout(
 
         val ensemble = ensembleForTab(point, tab)
         val precipAmountEnsemble = if (tab == HourlyMetricTab.PRECIPITATION) point.precipitationMm else null
-        val showPrimarySpread = ensemble != null && ensemble.hasSpread
+        val primaryRangeText = formatEnsembleSpreadRange(ensemble, errorBandMode) { value ->
+            formatTabValue(value, tab, units, locale)
+        }
+        val showPrimarySpread = primaryRangeText != null
         val amountRangeText = if (tab == HourlyMetricTab.PRECIPITATION) {
             formatPrecipSpreadRange(
                 ensemble = precipAmountEnsemble,
@@ -697,11 +703,9 @@ private fun HourlyScrubbedReadout(
                         modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
-                if (showPrimarySpread) {
-                    val low = ensemble.bandLower(errorBandMode)
-                    val high = ensemble.bandUpper(errorBandMode)
+                if (primaryRangeText != null) {
                     Text(
-                        text = "${formatTabValue(low, tab, units, locale)} – ${formatTabValue(high, tab, units, locale)}",
+                        text = primaryRangeText,
                         style = MaterialTheme.typography.labelMedium,
                         color = contentColor,
                     )
@@ -863,7 +867,7 @@ private fun HourlyChartCanvas(
                 }
             }
             .drawWithCache {
-                if (count == 0) {
+                if (count == 0 || size.width <= 0f || size.height <= 0f) {
                     return@drawWithCache onDrawBehind {}
                 }
                 val ensembles = seriesData.first
@@ -874,9 +878,9 @@ private fun HourlyChartCanvas(
 
                 val hasSecondaryCurve = (tab == HourlyMetricTab.TEMPERATURE) || (tab == HourlyMetricTab.WIND)
                 val axisTopY = 26.dp.toPx()
-                val axisBottomY = size.height - 4.dp.toPx()
+                val axisBottomY = size.height - 5.dp.toPx()
                 val curveTop = axisTopY
-                val curveBottom = (if (hasSecondaryCurve) axisBottomY - 16.dp.toPx() else axisBottomY)
+                val curveBottom = (if (hasSecondaryCurve) axisBottomY - 16.dp.toPx() else axisBottomY - 2.dp.toPx())
                     .coerceAtLeast(curveTop + 1f)
                 val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
                 val axisH = (axisBottomY - axisTopY).coerceAtLeast(1f)
@@ -893,67 +897,42 @@ private fun HourlyChartCanvas(
                 }
 
                 val primaryYs = FloatArray(count) { idx ->
-                    ensembles[idx]?.let { yFor(it.weightedMean) } ?: Float.NaN
+                    ensembles[idx]?.weightedMean?.takeIf { it.isFinite() }?.let { yFor(it) } ?: Float.NaN
+                }
+                val pointColors = if (tab == HourlyMetricTab.UV) {
+                    Array(count) { idx -> uvColor(ensembles[idx]?.weightedMean) }
+                } else {
+                    null
                 }
 
-                // Multi-provider variation / error band smoothed with the same cubic Bézier as the line
+                // Multi-provider variation / error band smoothed per contiguous run of valid points
                 val validIndices = ensembles.indices.filter { ensembles[it]?.weightedMean?.isFinite() == true }
                 val bandIndices = validIndices.filter { idx ->
                     val ev = ensembles[idx]!!
                     ev.bandLower(errorBandMode).isFinite() && ev.bandUpper(errorBandMode).isFinite()
                 }
-                val bandPath = if (bandIndices.size >= 2 && bandIndices.any { ensembles[it]!!.hasSpread }) {
-                    buildSmoothBandPath(
-                        count = bandIndices.size,
-                        xAt = { i -> xCoords[bandIndices[i]] },
-                        upperYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandUpper(errorBandMode)) },
-                        lowerYAt = { i -> yFor(ensembles[bandIndices[i]]!!.bandLower(errorBandMode)) },
-                    )
-                } else {
-                    null
-                }
+                val bandPath = buildSegmentedSmoothBandPath(
+                    indices = bandIndices,
+                    hasSpreadAt = { idx -> ensembles[idx]!!.hasSpread },
+                    xAt = { idx -> xCoords[idx] },
+                    upperYAt = { idx -> yFor(ensembles[idx]!!.bandUpper(errorBandMode)) },
+                    lowerYAt = { idx -> yFor(ensembles[idx]!!.bandLower(errorBandMode)) },
+                )
 
                 // Dashed secondary line (Feels-like temperature or Wind gusts)
                 val dashedIndices = secondaryValues.indices.filter { secondaryValues[it]?.isFinite() == true }
-                val secPath = if (dashedIndices.size >= 2) {
-                    Path().apply {
-                        val first = dashedIndices.first()
-                        var prevX = xCoords[first]
-                        var prevY = yFor(secondaryValues[first]!!)
-                        moveTo(prevX, prevY)
-                        for (i in 1 until dashedIndices.size) {
-                            val idx = dashedIndices[i]
-                            val x = xCoords[idx]
-                            val y = yFor(secondaryValues[idx]!!)
-                            val cx = (prevX + x) * 0.5f
-                            cubicTo(cx, prevY, cx, y, x, y)
-                            prevX = x
-                            prevY = y
-                        }
-                    }
-                } else {
-                    null
-                }
+                val secPath = buildSegmentedSmoothLinePath(
+                    indices = dashedIndices,
+                    xAt = { idx -> xCoords[idx] },
+                    yAt = { idx -> yFor(secondaryValues[idx]!!) },
+                )
 
                 // Primary weighted-median smooth curve
-                val linePath = if (validIndices.size >= 2) {
-                    Path().apply {
-                        val first = validIndices.first()
-                        moveTo(xCoords[first], primaryYs[first])
-                        for (i in 1 until validIndices.size) {
-                            val prevIdx = validIndices[i - 1]
-                            val currIdx = validIndices[i]
-                            val x0 = xCoords[prevIdx]
-                            val y0 = primaryYs[prevIdx]
-                            val x1 = xCoords[currIdx]
-                            val y1 = primaryYs[currIdx]
-                            val cx = (x0 + x1) * 0.5f
-                            cubicTo(cx, y0, cx, y1, x1, y1)
-                        }
-                    }
-                } else {
-                    null
-                }
+                val linePath = buildSegmentedSmoothLinePath(
+                    indices = validIndices,
+                    xAt = { idx -> xCoords[idx] },
+                    yAt = { idx -> primaryYs[idx] },
+                )
 
                 // Pre-measure anchor labels once for both normal and selected states
                 val labelStyle = TextStyle(
@@ -1041,10 +1020,10 @@ private fun HourlyChartCanvas(
                 }
 
                 val cachedAnchors = anchorIndices.mapNotNull { idx ->
-                    val ev = ensembles.getOrNull(idx) ?: return@mapNotNull null
+                    val ev = ensembles.getOrNull(idx)?.takeIf { it.weightedMean.isFinite() } ?: return@mapNotNull null
                     val cx = xCoords[idx]
                     val cy = primaryYs[idx]
-                    val pointColor = if (tab == HourlyMetricTab.UV) uvColor(ev.weightedMean) else primaryColor
+                    val pointColor = pointColors?.get(idx) ?: primaryColor
                     val secVal = secondaryValues.getOrNull(idx)?.takeIf { it.isFinite() }
                     val secY = secVal?.let { yFor(it) }
                     val valueLabel = formatCompactGraphValue(ev.weightedMean, tab, units)
@@ -1084,9 +1063,15 @@ private fun HourlyChartCanvas(
                     )
                 }
 
-                val barWidth = (chartW / count.coerceAtLeast(1) * 0.55f).coerceIn(4f, 22f)
+                val barWidth = computeHourlyPrecipBarWidth(
+                    chartWidthPx = chartW,
+                    count = count,
+                    padHPx = padHPx,
+                )
+                val gridLeft = (padHPx - barWidth * 0.5f).coerceAtLeast(0f)
+                val gridRight = (padHPx + chartW + barWidth * 0.5f).coerceIn(gridLeft, size.width)
                 val barCorner = CornerRadius(barWidth / 2f, barWidth / 2f)
-                val precipBars = if (tab == HourlyMetricTab.PRECIPITATION) {
+                val precipBars = if (tab == HourlyMetricTab.PRECIPITATION && barWidth > 0f) {
                     buildCachedPrecipBars(
                         count = count,
                         maxMm = maxMm,
@@ -1104,6 +1089,9 @@ private fun HourlyChartCanvas(
                 val dotHighlightColor = indicatorColor.copy(alpha = 0.85f)
                 val cursorLineColor = indicatorColor.copy(alpha = 0.5f)
                 val cursorGlowColor = primaryColor.copy(alpha = 0.30f)
+                val selGlowRadius = 5.dp.toPx()
+                val selRingRadius = 2.5.dp.toPx()
+                val selInnerRadius = 1.5.dp.toPx()
                 val precipBarSelectedColor = primaryColor.copy(alpha = 0.72f)
                 val precipBarNormalColor = primaryColor.copy(alpha = 0.36f)
                 val precipWhiskerNormalColor = primaryColor.copy(alpha = 0.78f)
@@ -1112,31 +1100,33 @@ private fun HourlyChartCanvas(
                 onDrawBehind {
                     val activeSelIdx = latestSelectedIndex.value.coerceIn(0, count - 1)
 
-                    // Subtle horizontal reference grid lines — bottom x-axis stays tightly 4dp above the time labels
+                    // Subtle horizontal reference grid lines sized to enclose edge precip bars symmetrically
                     for (step in 0..3) {
                         val y = axisTopY + axisH * (step / 3f)
                         drawLine(
                             color = gridColor,
-                            start = Offset(padHPx, y),
-                            end = Offset(padHPx + chartW, y),
+                            start = Offset(gridLeft, y),
+                            end = Offset(gridRight, y),
                             strokeWidth = 1.2f,
                         )
                     }
 
-                    // Precipitation bars (mm) + error whiskers rendered behind probability curve
+                    // Precipitation bars (mm) + error whiskers rendered behind probability curve, clipped to plot area
                     if (precipBars != null) {
-                        drawPrecipBarsAndWhiskers(
-                            bars = precipBars,
-                            xCoords = xCoords,
-                            axisBottomY = axisBottomY,
-                            barWidth = barWidth,
-                            barCorner = barCorner,
-                            activeIndex = activeSelIdx,
-                            barNormalColor = precipBarNormalColor,
-                            barSelectedColor = precipBarSelectedColor,
-                            whiskerNormalColor = precipWhiskerNormalColor,
-                            whiskerSelectedColor = precipWhiskerSelectedColor,
-                        )
+                        clipRect(left = gridLeft, top = axisTopY, right = gridRight, bottom = axisBottomY) {
+                            drawPrecipBarsAndWhiskers(
+                                bars = precipBars,
+                                xCoords = xCoords,
+                                axisBottomY = axisBottomY,
+                                barWidth = barWidth,
+                                barCorner = barCorner,
+                                activeIndex = activeSelIdx,
+                                barNormalColor = precipBarNormalColor,
+                                barSelectedColor = precipBarSelectedColor,
+                                whiskerNormalColor = precipWhiskerNormalColor,
+                                whiskerSelectedColor = precipWhiskerSelectedColor,
+                            )
+                        }
                     }
 
                     if (bandPath != null) {
@@ -1196,15 +1186,11 @@ private fun HourlyChartCanvas(
                     val selY = primaryYs[activeSelIdx]
                     if (!selY.isNaN()) {
                         val selCenter = Offset(selX, selY)
-                        val selColor = if (tab == HourlyMetricTab.UV) {
-                            uvColor(ensembles[activeSelIdx]?.weightedMean)
-                        } else {
-                            primaryColor
-                        }
-                        val selGlow = if (tab == HourlyMetricTab.UV) selColor.copy(alpha = 0.30f) else cursorGlowColor
-                        drawCircle(color = selGlow, radius = 14f, center = selCenter)
-                        drawCircle(color = indicatorColor, radius = 6.5f, center = selCenter)
-                        drawCircle(color = selColor, radius = 4f, center = selCenter)
+                        val selColor = pointColors?.get(activeSelIdx) ?: primaryColor
+                        val selGlow = if (pointColors != null) selColor.copy(alpha = 0.30f) else cursorGlowColor
+                        drawCircle(color = selGlow, radius = selGlowRadius, center = selCenter)
+                        drawCircle(color = indicatorColor, radius = selRingRadius, center = selCenter)
+                        drawCircle(color = selColor, radius = selInnerRadius, center = selCenter)
                     }
                 }
             },
@@ -1319,6 +1305,128 @@ internal inline fun buildSmoothBandPath(
     close()
 }
 
+internal inline fun buildSegmentedSmoothLinePath(
+    indices: List<Int>,
+    xAt: (Int) -> Float,
+    yAt: (Int) -> Float,
+): Path? {
+    if (indices.size < 2) return null
+    var path: Path? = null
+    var runStart = 0
+    while (runStart < indices.size) {
+        var runEnd = runStart
+        while (runEnd + 1 < indices.size && indices[runEnd + 1] == indices[runEnd] + 1) {
+            runEnd++
+        }
+        if (runEnd > runStart) {
+            val target = path ?: Path().also { path = it }
+            val firstIdx = indices[runStart]
+            var prevX = xAt(firstIdx)
+            var prevY = yAt(firstIdx)
+            target.moveTo(prevX, prevY)
+            for (i in runStart + 1..runEnd) {
+                val idx = indices[i]
+                val x = xAt(idx)
+                val y = yAt(idx)
+                val cx = (prevX + x) * 0.5f
+                target.cubicTo(cx, prevY, cx, y, x, y)
+                prevX = x
+                prevY = y
+            }
+        }
+        runStart = runEnd + 1
+    }
+    return path
+}
+
+internal inline fun buildSegmentedSmoothBandPath(
+    indices: List<Int>,
+    hasSpreadAt: (Int) -> Boolean,
+    xAt: (Int) -> Float,
+    upperYAt: (Int) -> Float,
+    lowerYAt: (Int) -> Float,
+): Path? {
+    if (indices.size < 2) return null
+    var path: Path? = null
+    var runStart = 0
+    while (runStart < indices.size) {
+        var runEnd = runStart
+        var runHasSpread = hasSpreadAt(indices[runStart])
+        while (runEnd + 1 < indices.size && indices[runEnd + 1] == indices[runEnd] + 1) {
+            runEnd++
+            if (hasSpreadAt(indices[runEnd])) runHasSpread = true
+        }
+        if (runEnd > runStart && runHasSpread) {
+            val target = path ?: Path().also { path = it }
+            var prevX = xAt(indices[runStart])
+            var prevUpperY = upperYAt(indices[runStart])
+            target.moveTo(prevX, prevUpperY)
+            for (i in runStart + 1..runEnd) {
+                val idx = indices[i]
+                val x = xAt(idx)
+                val y = upperYAt(idx)
+                val cx = (prevX + x) * 0.5f
+                target.cubicTo(cx, prevUpperY, cx, y, x, y)
+                prevX = x
+                prevUpperY = y
+            }
+            var prevLowerY = lowerYAt(indices[runEnd])
+            target.lineTo(prevX, prevLowerY)
+            for (i in runEnd - 1 downTo runStart) {
+                val idx = indices[i]
+                val x = xAt(idx)
+                val y = lowerYAt(idx)
+                val cx = (prevX + x) * 0.5f
+                target.cubicTo(cx, prevLowerY, cx, y, x, y)
+                prevX = x
+                prevLowerY = y
+            }
+            target.close()
+        }
+        runStart = runEnd + 1
+    }
+    return path
+}
+
+internal inline fun formatEnsembleSpreadRange(
+    ensemble: EnsembleValue?,
+    errorBandMode: ErrorBandMode,
+    formatValue: (Double) -> String,
+): String? {
+    if (ensemble == null || !ensemble.hasSpread) return null
+    val low = ensemble.bandLower(errorBandMode)
+    val high = ensemble.bandUpper(errorBandMode)
+    if (!low.isFinite() || !high.isFinite()) return null
+    val lowStr = formatValue(low)
+    val highStr = formatValue(high)
+    return if (lowStr != highStr) "$lowStr – $highStr" else null
+}
+
+internal fun computeHourlyPrecipBarWidth(
+    chartWidthPx: Float,
+    count: Int,
+    padHPx: Float,
+): Float {
+    if (count <= 0 || chartWidthPx <= 0f || padHPx <= 0f) return 0f
+    val step = if (count >= 2) chartWidthPx / (count - 1).toFloat() else chartWidthPx
+    val maxBarW = minOf(22f, padHPx * 2f, step * 0.72f)
+    if (maxBarW <= 0f) return 0f
+    return (chartWidthPx / count.toFloat() * 0.55f).coerceIn(minOf(4f, maxBarW), maxBarW)
+}
+
+internal fun computeDailyPrecipBarWidth(
+    totalWidthPx: Float,
+    count: Int,
+    gridPadHPx: Float,
+): Float {
+    if (count <= 0 || totalWidthPx <= 0f) return 0f
+    val colW = totalWidthPx / count.toFloat()
+    val edgeFit = (colW - 2f * gridPadHPx).coerceAtLeast(0f)
+    val maxBarW = if (count == 1) minOf(24f, edgeFit) else minOf(24f, colW * 0.72f, edgeFit)
+    if (maxBarW <= 0f) return 0f
+    return (colW * 0.42f).coerceIn(minOf(6f, maxBarW), maxBarW)
+}
+
 internal class CachedPrecipBars(
     val medianHeights: FloatArray,
     val whiskerLowHeights: FloatArray,
@@ -1399,23 +1507,24 @@ internal inline fun buildCachedPrecipBars(
     val whiskerLowHeights = FloatArray(count) { -1f }
     val whiskerHighHeights = FloatArray(count) { -1f }
     val safeMaxMm = if (maxMm.isFinite()) maxMm.coerceAtLeast(1e-6) else 1.0
+    val safeMaxBarPx = if (maxBarPx.isFinite()) maxBarPx.coerceAtLeast(0f) else 0f
+    val effectiveMinBarPx = if (minBarPx.isFinite()) minBarPx.coerceIn(0f, safeMaxBarPx) else 0f
     for (idx in 0 until count) {
         val ev = ensembleAt(idx) ?: continue
         val medianMm = if (ev.weightedMean.isFinite()) ev.weightedMean.coerceAtLeast(0.0) else 0.0
-        val barH = if (medianMm > barMinMm) {
-            ((medianMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat().coerceAtLeast(minBarPx)
+        val barH = if (medianMm > barMinMm && safeMaxBarPx > 0f) {
+            ((medianMm / safeMaxMm).coerceIn(0.0, 1.0) * safeMaxBarPx).toFloat().coerceAtLeast(effectiveMinBarPx)
         } else {
             0f
         }
         medianHeights[idx] = barH
 
-        if (hasVisiblePrecipWhisker(ev, errorBandMode, whiskerMinUpperMm, safeMaxMm)) {
+        if (safeMaxBarPx > 0f && hasVisiblePrecipWhisker(ev, errorBandMode, whiskerMinUpperMm, safeMaxMm)) {
             val upperMm = ev.bandUpper(errorBandMode).coerceAtLeast(0.0)
             val lowerMm = ev.bandLower(errorBandMode).coerceAtLeast(0.0)
-            val rawLowerH = ((lowerMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat()
-            val rawUpperH = ((upperMm / safeMaxMm).coerceIn(0.0, 1.0) * maxBarPx).toFloat()
-            val clampedLow = if (barH > 0f) rawLowerH.coerceAtMost(barH) else 0f
-            val clampedHigh = if (barH > 0f) rawUpperH.coerceAtLeast(barH) else rawUpperH
+            val clampedHigh = ((upperMm / safeMaxMm).coerceIn(0.0, 1.0) * safeMaxBarPx).toFloat().coerceIn(0f, safeMaxBarPx)
+            val rawLowerH = ((lowerMm / safeMaxMm).coerceIn(0.0, 1.0) * safeMaxBarPx).toFloat()
+            val clampedLow = if (barH > 0f) rawLowerH.coerceIn(0f, clampedHigh) else 0f
             if (clampedHigh > clampedLow) {
                 whiskerLowHeights[idx] = clampedLow
                 whiskerHighHeights[idx] = clampedHigh
@@ -1446,7 +1555,7 @@ internal fun DrawScope.drawPrecipBarsAndWhiskers(
         val cx = xCoords[idx]
         val isSelected = idx == activeIndex
         val barH = bars.medianHeights[idx]
-        if (barH > 0f) {
+        if (barH > 0f && barWidth > 0f) {
             drawRoundRect(
                 color = if (isSelected) barSelectedColor else barNormalColor,
                 topLeft = Offset(cx - barWidth * 0.5f, axisBottomY - barH),
@@ -1528,7 +1637,7 @@ private fun formatTabValue(
     HourlyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature, decimals = 1, locale = locale)
     HourlyMetricTab.PRECIPITATION -> "${value.roundToInt()}%"
     HourlyMetricTab.WIND -> UnitFormatter.formatWindSpeed(value, units.windSpeed, locale = locale)
-    HourlyMetricTab.UV -> String.format(locale, "%.1f", value)
+    HourlyMetricTab.UV -> formatUvValue(value, locale)
     HourlyMetricTab.PRESSURE -> UnitFormatter.formatPressure(value, units.pressure, locale)
 }
 

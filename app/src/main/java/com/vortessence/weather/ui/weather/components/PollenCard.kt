@@ -567,9 +567,15 @@ fun PollenCard(
                     brush = PollenScaleBrush,
                     cornerRadius = r,
                 )
-                val markerX = (markerFraction * size.width).coerceIn(6f, size.width - 6f)
-                drawCircle(color = Color.White, radius = 7f, center = Offset(markerX, size.height / 2f))
-                drawCircle(color = Color(0xFF1A1F29), radius = 4f, center = Offset(markerX, size.height / 2f))
+                val outerRadius = minOf(2.5.dp.toPx(), size.height * 0.5f, size.width * 0.5f)
+                val innerRadius = outerRadius * (4f / 7f)
+                val markerX = if (size.width <= outerRadius * 2f) {
+                    size.width * 0.5f
+                } else {
+                    (markerFraction * size.width).coerceIn(outerRadius, size.width - outerRadius)
+                }
+                drawCircle(color = Color.White, radius = outerRadius, center = Offset(markerX, size.height / 2f))
+                drawCircle(color = Color(0xFF1A1F29), radius = innerRadius, center = Offset(markerX, size.height / 2f))
             }
 
             // Interactive 24h hourly trend curve
@@ -1250,10 +1256,11 @@ private fun PollenSpeciesRow(
                     color = contentColor.copy(alpha = 0.12f),
                     cornerRadius = r,
                 )
-                if (fraction > 0f) {
+                if (fraction > 0f && size.width > 0f) {
+                    val minFillWidth = size.height.coerceAtMost(size.width)
                     drawRoundRect(
                         color = barColor.copy(alpha = if (dimmed) 0.65f else 0.95f),
-                        size = Size((size.width * fraction).coerceAtLeast(size.height), size.height),
+                        size = Size((size.width * fraction).coerceIn(minFillWidth, size.width), size.height),
                         cornerRadius = r,
                     )
                 }
