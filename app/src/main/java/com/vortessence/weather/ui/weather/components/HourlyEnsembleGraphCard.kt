@@ -90,6 +90,7 @@ enum class HourlyMetricTab(val label: String) {
     TEMPERATURE("Temp"),
     PRECIPITATION("Precip"),
     WIND("Wind"),
+    UV("UV"),
     PRESSURE("Pressure"),
 }
 
@@ -118,7 +119,18 @@ fun HourlyEnsembleGraphCard(
 
     if (visiblePoints.isEmpty()) return
 
-    var selectedIndex by rememberSaveable(visiblePoints.size, selectedTab) { mutableIntStateOf(0) }
+    val availableTabs = remember(visiblePoints) {
+        buildList {
+            add(HourlyMetricTab.TEMPERATURE)
+            add(HourlyMetricTab.PRECIPITATION)
+            add(HourlyMetricTab.WIND)
+            if (visiblePoints.any { it.uvIndex != null }) add(HourlyMetricTab.UV)
+            add(HourlyMetricTab.PRESSURE)
+        }
+    }
+    val activeTab = if (selectedTab in availableTabs) selectedTab else HourlyMetricTab.TEMPERATURE
+
+    var selectedIndex by rememberSaveable(visiblePoints.size, activeTab) { mutableIntStateOf(0) }
     val clampedIndex = selectedIndex.coerceIn(0, visiblePoints.lastIndex)
     val selectedPoint = visiblePoints[clampedIndex]
 
@@ -211,8 +223,8 @@ fun HourlyEnsembleGraphCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                HourlyMetricTab.entries.forEach { tab ->
-                    val selected = selectedTab == tab
+                availableTabs.forEach { tab ->
+                    val selected = activeTab == tab
                     FilterChip(
                         selected = selected,
                         onClick = { selectedTab = tab },
@@ -230,8 +242,8 @@ fun HourlyEnsembleGraphCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val precipMaxMm = remember(visiblePoints, selectedTab, errorBandMode) {
-                if (selectedTab == HourlyMetricTab.PRECIPITATION) {
+            val precipMaxMm = remember(visiblePoints, activeTab, errorBandMode) {
+                if (activeTab == HourlyMetricTab.PRECIPITATION) {
                     computePrecipMaxMm(
                         ensembles = visiblePoints.asSequence().map { it.precipitationMm },
                         errorBandMode = errorBandMode,
@@ -241,8 +253,8 @@ fun HourlyEnsembleGraphCard(
                     HOURLY_PRECIP_MIN_MAX_MM
                 }
             }
-            val reserveAmountSpreadLine = remember(visiblePoints, selectedTab, errorBandMode, units.precipitation, locale) {
-                selectedTab == HourlyMetricTab.PRECIPITATION && visiblePoints.any { pt ->
+            val reserveAmountSpreadLine = remember(visiblePoints, activeTab, errorBandMode, units.precipitation, locale) {
+                activeTab == HourlyMetricTab.PRECIPITATION && visiblePoints.any { pt ->
                     pt.precipitationProbabilityPercent?.hasSpread == true &&
                         formatPrecipSpreadRange(
                             ensemble = pt.precipitationMm,
@@ -257,7 +269,7 @@ fun HourlyEnsembleGraphCard(
             // Live scrubbed scientific readout
             HourlyScrubbedReadout(
                 point = selectedPoint,
-                tab = selectedTab,
+                tab = activeTab,
                 isNow = clampedIndex == 0,
                 timezoneId = timezoneId,
                 use24Hour = use24Hour,
@@ -271,18 +283,19 @@ fun HourlyEnsembleGraphCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val primaryLineColor = when (selectedTab) {
+            val primaryLineColor = when (activeTab) {
                 HourlyMetricTab.TEMPERATURE -> Color(0xFFFFCA62)
                 HourlyMetricTab.PRECIPITATION -> Color(0xFF66B8FF)
                 HourlyMetricTab.WIND -> Color(0xFF7CE8C8)
+                HourlyMetricTab.UV -> Color(0xFFCE93D8)
                 HourlyMetricTab.PRESSURE -> Color(0xFFD5A6FF)
             }
             val secondaryLineColor = contentColor.copy(alpha = 0.58f)
-            val hasAnySpread = remember(visiblePoints, selectedTab) {
-                visiblePoints.any { ensembleForTab(it, selectedTab)?.hasSpread == true }
+            val hasAnySpread = remember(visiblePoints, activeTab) {
+                visiblePoints.any { ensembleForTab(it, activeTab)?.hasSpread == true }
             }
-            val hasPrecipAmountSpread = remember(visiblePoints, selectedTab, errorBandMode, precipMaxMm) {
-                selectedTab == HourlyMetricTab.PRECIPITATION && visiblePoints.any { pt ->
+            val hasPrecipAmountSpread = remember(visiblePoints, activeTab, errorBandMode, precipMaxMm) {
+                activeTab == HourlyMetricTab.PRECIPITATION && visiblePoints.any { pt ->
                     hasVisiblePrecipWhisker(
                         ev = pt.precipitationMm,
                         errorBandMode = errorBandMode,
@@ -294,7 +307,7 @@ fun HourlyEnsembleGraphCard(
 
             // Self-explanatory chart legend (clarifies solid line, dashed line, and variation band)
             HourlyGraphLegendRow(
-                tab = selectedTab,
+                tab = activeTab,
                 primaryColor = primaryLineColor,
                 secondaryColor = secondaryLineColor,
                 hasSpread = hasAnySpread,
@@ -309,7 +322,7 @@ fun HourlyEnsembleGraphCard(
             HourlyChartCanvas(
                 points = visiblePoints,
                 anchorIndices = anchorIndices,
-                tab = selectedTab,
+                tab = activeTab,
                 units = units,
                 errorBandMode = errorBandMode,
                 selectedIndex = clampedIndex,
@@ -337,12 +350,12 @@ fun HourlyEnsembleGraphCard(
             )
 
             // Provider breakdown when multiple providers contribute to this metric
-            val activeEnsemble = ensembleForTab(selectedPoint, selectedTab)
+            val activeEnsemble = ensembleForTab(selectedPoint, activeTab)
             if ((activeEnsemble != null) && (activeEnsemble.byProvider.size > 1)) {
                 Spacer(modifier = Modifier.height(10.dp))
                 ProviderSpreadStrip(
                     ensemble = activeEnsemble,
-                    formatValue = { value -> formatTabValue(value, selectedTab, units, locale) },
+                    formatValue = { value -> formatTabValue(value, activeTab, units, locale) },
                     contentColor = contentColor,
                     secondaryContentColor = secondaryContentColor,
                 )
@@ -380,6 +393,9 @@ private fun HourlyGraphLegendRow(
             HourlyMetricTab.WIND -> {
                 LegendLineItem("Wind", primaryColor, dashed = false, labelColor = secondaryContentColor)
                 LegendLineItem("Gusts", secondaryColor, dashed = true, labelColor = secondaryContentColor)
+            }
+            HourlyMetricTab.UV -> {
+                LegendLineItem("UV index", primaryColor, dashed = false, labelColor = secondaryContentColor)
             }
             HourlyMetricTab.PRESSURE -> {
                 LegendLineItem("Pressure", primaryColor, dashed = false, labelColor = secondaryContentColor)
@@ -622,6 +638,14 @@ private fun HourlyScrubbedReadout(
                         }.orEmpty()
                         "$spd $dir$gust"
                     }
+                    HourlyMetricTab.UV -> {
+                        val uv = point.uvIndex?.weightedMean
+                        if (uv != null) {
+                            "UV ${String.format(locale, "%.1f", uv)} • ${uvSeverityLabel(uv)}"
+                        } else {
+                            "UV --"
+                        }
+                    }
                     HourlyMetricTab.PRESSURE -> {
                         point.surfacePressureHpa?.let {
                             UnitFormatter.formatPressure(it.weightedMean, units.pressure, locale)
@@ -711,6 +735,7 @@ private class CachedHourlyAnchor(
     val idx: Int,
     val cx: Float,
     val cy: Float,
+    val pointColor: Color,
     val secY: Float?,
     val normalLabel: TextLayoutResult,
     val selectedLabel: TextLayoutResult,
@@ -778,6 +803,7 @@ private fun HourlyChartCanvas(
         }
         val bounds = when (tab) {
             HourlyMetricTab.PRECIPITATION -> 0.0 to 100.0
+            HourlyMetricTab.UV -> 0.0 to maxOf(11.0, (if (hi.isFinite()) hi else 6.0) * 1.15)
             else -> {
                 val safeLo = if (lo.isFinite()) lo else 0.0
                 val safeHi = if (hi.isFinite()) hi else 1.0
@@ -1018,6 +1044,7 @@ private fun HourlyChartCanvas(
                     val ev = ensembles.getOrNull(idx) ?: return@mapNotNull null
                     val cx = xCoords[idx]
                     val cy = primaryYs[idx]
+                    val pointColor = if (tab == HourlyMetricTab.UV) uvColor(ev.weightedMean) else primaryColor
                     val secVal = secondaryValues.getOrNull(idx)?.takeIf { it.isFinite() }
                     val secY = secVal?.let { yFor(it) }
                     val valueLabel = formatCompactGraphValue(ev.weightedMean, tab, units)
@@ -1040,6 +1067,7 @@ private fun HourlyChartCanvas(
                         idx = idx,
                         cx = cx,
                         cy = cy,
+                        pointColor = pointColor,
                         secY = secY,
                         normalLabel = normalMeasured,
                         selectedLabel = selectedMeasured,
@@ -1126,7 +1154,7 @@ private fun HourlyChartCanvas(
                         val a = cachedAnchors[i]
                         val isSelected = a.idx == activeSelIdx
                         if (!isSelected) {
-                            drawCircle(color = primaryColor, radius = 4.2f, center = Offset(a.cx, a.cy))
+                            drawCircle(color = a.pointColor, radius = 4.2f, center = Offset(a.cx, a.cy))
                             drawCircle(color = dotHighlightColor, radius = 2.0f, center = Offset(a.cx, a.cy))
                         }
                         if (a.secY != null) {
@@ -1168,9 +1196,15 @@ private fun HourlyChartCanvas(
                     val selY = primaryYs[activeSelIdx]
                     if (!selY.isNaN()) {
                         val selCenter = Offset(selX, selY)
-                        drawCircle(color = cursorGlowColor, radius = 14f, center = selCenter)
+                        val selColor = if (tab == HourlyMetricTab.UV) {
+                            uvColor(ensembles[activeSelIdx]?.weightedMean)
+                        } else {
+                            primaryColor
+                        }
+                        val selGlow = if (tab == HourlyMetricTab.UV) selColor.copy(alpha = 0.30f) else cursorGlowColor
+                        drawCircle(color = selGlow, radius = 14f, center = selCenter)
                         drawCircle(color = indicatorColor, radius = 6.5f, center = selCenter)
-                        drawCircle(color = primaryColor, radius = 4f, center = selCenter)
+                        drawCircle(color = selColor, radius = 4f, center = selCenter)
                     }
                 }
             },
@@ -1481,6 +1515,7 @@ private fun ensembleForTab(point: HourlyPoint, tab: HourlyMetricTab): EnsembleVa
     HourlyMetricTab.TEMPERATURE -> point.temperatureC
     HourlyMetricTab.PRECIPITATION -> point.precipitationProbabilityPercent
     HourlyMetricTab.WIND -> point.windSpeedKmh
+    HourlyMetricTab.UV -> point.uvIndex
     HourlyMetricTab.PRESSURE -> point.surfacePressureHpa
 }
 
@@ -1493,6 +1528,7 @@ private fun formatTabValue(
     HourlyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature, decimals = 1, locale = locale)
     HourlyMetricTab.PRECIPITATION -> "${value.roundToInt()}%"
     HourlyMetricTab.WIND -> UnitFormatter.formatWindSpeed(value, units.windSpeed, locale = locale)
+    HourlyMetricTab.UV -> String.format(locale, "%.1f", value)
     HourlyMetricTab.PRESSURE -> UnitFormatter.formatPressure(value, units.pressure, locale)
 }
 
@@ -1500,5 +1536,6 @@ private fun formatCompactGraphValue(value: Double, tab: HourlyMetricTab, units: 
     HourlyMetricTab.TEMPERATURE -> UnitFormatter.formatTemperature(value, units.temperature)
     HourlyMetricTab.PRECIPITATION -> "${value.roundToInt()}%"
     HourlyMetricTab.WIND -> "${UnitFormatter.convertWindSpeed(value, units.windSpeed).roundToInt()}"
+    HourlyMetricTab.UV -> "${value.roundToInt()}"
     HourlyMetricTab.PRESSURE -> "${UnitFormatter.convertPressure(value, units.pressure).roundToInt()}"
 }

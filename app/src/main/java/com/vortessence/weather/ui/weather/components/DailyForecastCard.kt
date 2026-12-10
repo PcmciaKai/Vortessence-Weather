@@ -1150,7 +1150,7 @@ private fun formatDailyCompactGraphValue(
     DailyMetricTab.UV -> "${value.roundToInt()}"
 }
 
-private fun uvSeverityLabel(uv: Double): String = when {
+internal fun uvSeverityLabel(uv: Double): String = when {
     uv < 3.0 -> "Low"
     uv < 6.0 -> "Moderate"
     uv < 8.0 -> "High"
