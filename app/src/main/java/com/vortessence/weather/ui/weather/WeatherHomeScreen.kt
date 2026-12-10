@@ -776,6 +776,7 @@ private fun WeatherPlacePage(
                             HeroWeatherSection(
                                 place = place,
                                 snapshot = snapshot,
+                                today = snapshot.daily.getOrNull(todayIdx),
                                 units = units,
                                 errorBandMode = errorBandMode,
                                 warningNote = weatherState.warningNote,
@@ -972,9 +973,9 @@ private fun HeroWeatherSection(
     use24Hour: Boolean,
     locale: Locale,
     liveNowEpochSec: Long,
+    today: DailyPoint? = snapshot.daily.firstOrNull(),
 ) {
     val current = snapshot.current
-    val today = snapshot.daily.firstOrNull()
     val updatedLabel = remember(snapshot.fetchedAtEpochSec, liveNowEpochSec, use24Hour, locale) {
         TimeFormatHelper.formatLastUpdated(
             fetchedAtEpochSec = snapshot.fetchedAtEpochSec,
@@ -1009,7 +1010,11 @@ private fun HeroWeatherSection(
                 size = 56.dp,
             )
             Text(
-                text = UnitFormatter.formatTemperature(current.temperatureC.weightedMean, units.temperature),
+                text = UnitFormatter.formatTemperature(
+                    current.temperatureC.weightedMean,
+                    units.temperature,
+                    locale = locale,
+                ),
                 style = MaterialTheme.typography.displayLarge,
                 color = contentColor,
             )
@@ -1023,10 +1028,16 @@ private fun HeroWeatherSection(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        val feelsText = "Feels like ${UnitFormatter.formatTemperature(current.apparentTemperatureC.weightedMean, units.temperature)}"
+        val feelsText = "Feels like ${
+            UnitFormatter.formatTemperature(
+                current.apparentTemperatureC.weightedMean,
+                units.temperature,
+                locale = locale,
+            )
+        }"
         val hiLoText = today?.let {
-            val hi = UnitFormatter.formatTemperature(it.temperatureMaxC.weightedMean, units.temperature)
-            val lo = UnitFormatter.formatTemperature(it.temperatureMinC.weightedMean, units.temperature)
+            val hi = UnitFormatter.formatTemperature(it.temperatureMaxC.weightedMean, units.temperature, locale = locale)
+            val lo = UnitFormatter.formatTemperature(it.temperatureMinC.weightedMean, units.temperature, locale = locale)
             "H: $hi  •  L: $lo"
         }
         Text(
@@ -1042,11 +1053,13 @@ private fun HeroWeatherSection(
                 current.temperatureC.bandLower(errorBandMode),
                 units.temperature,
                 decimals = 1,
+                locale = locale,
             )
             val highT = UnitFormatter.formatTemperature(
                 current.temperatureC.bandUpper(errorBandMode),
                 units.temperature,
                 decimals = 1,
+                locale = locale,
             )
             val spreadText = when (errorBandMode) {
                 ErrorBandMode.MIN_MAX ->

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,6 +71,7 @@ import com.vortessence.weather.core.model.PrecipitationUnit
 import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.WeatherProviderId
+import com.vortessence.weather.data.ensemble.WeightedEnsembleCombiner
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -114,8 +116,8 @@ fun HourlyEnsembleGraphCard(
     var selectedTab by rememberSaveable { mutableStateOf(HourlyMetricTab.TEMPERATURE) }
     var horizonHours by rememberSaveable { mutableIntStateOf(24) }
 
-    val visiblePoints = remember(hourly, current, nowEpochSec, horizonHours) {
-        selectVisibleHourlyPoints(
+    val selection = remember(hourly, current, nowEpochSec, horizonHours) {
+        selectVisibleHourlySelection(
             hourly = hourly,
             current = current,
             nowEpochSec = nowEpochSec,
@@ -123,20 +125,25 @@ fun HourlyEnsembleGraphCard(
         )
     }
 
-    if (visiblePoints.isEmpty()) return
+    if (selection.alignedPoints.isEmpty()) return
 
-    val availableTabs = remember(visiblePoints) {
+    val availableTabs = remember(selection.alignedPoints) {
         buildList {
             add(HourlyMetricTab.TEMPERATURE)
             add(HourlyMetricTab.PRECIPITATION)
             add(HourlyMetricTab.WIND)
-            if (visiblePoints.any { it.uvIndex?.weightedMean?.isFinite() == true }) add(HourlyMetricTab.UV)
+            if (selection.alignedPoints.any { it.uvIndex?.weightedMean?.isFinite() == true }) add(HourlyMetricTab.UV)
             add(HourlyMetricTab.PRESSURE)
         }
     }
     val activeTab = if (selectedTab in availableTabs) selectedTab else HourlyMetricTab.TEMPERATURE
+    val visiblePoints = if (activeTab == HourlyMetricTab.PRECIPITATION) {
+        selection.rawPoints
+    } else {
+        selection.alignedPoints
+    }
 
-    var selectedIndex by rememberSaveable(visiblePoints.size, activeTab) { mutableIntStateOf(0) }
+    var selectedIndex by rememberSaveable(nowEpochSec, visiblePoints.size, activeTab) { mutableIntStateOf(0) }
     val clampedIndex = selectedIndex.coerceIn(0, visiblePoints.lastIndex)
     val selectedPoint = visiblePoints[clampedIndex]
 
@@ -180,13 +187,18 @@ fun HourlyEnsembleGraphCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (clampedIndex != 0) {
+                        val resetLabel = if (selection.firstIsNow) {
+                            "Now"
+                        } else {
+                            TimeFormatHelper.formatHourShort(visiblePoints[0].epochSec, timezoneId, use24Hour, locale)
+                        }
                         Surface(
                             onClick = { selectIndex(0) },
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.secondaryContainer,
                         ) {
                             Text(
-                                text = "Now",
+                                text = resetLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -278,7 +290,7 @@ fun HourlyEnsembleGraphCard(
             HourlyScrubbedReadout(
                 point = selectedPoint,
                 tab = activeTab,
-                isNow = clampedIndex == 0,
+                isNow = (clampedIndex == 0) && selection.firstIsNow,
                 timezoneId = timezoneId,
                 use24Hour = use24Hour,
                 locale = locale,
@@ -349,6 +361,7 @@ fun HourlyEnsembleGraphCard(
                 points = visiblePoints,
                 anchorIndices = anchorIndices,
                 selectedIndex = clampedIndex,
+                firstIsNow = selection.firstIsNow,
                 timezoneId = timezoneId,
                 use24Hour = use24Hour,
                 locale = locale,
@@ -496,6 +509,7 @@ private fun HourlyAxisAndIconStrip(
     points: List<HourlyPoint>,
     anchorIndices: List<Int>,
     selectedIndex: Int,
+    firstIsNow: Boolean,
     timezoneId: String,
     use24Hour: Boolean,
     locale: Locale,
@@ -529,7 +543,7 @@ private fun HourlyAxisAndIconStrip(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
+                            text = if ((idx == 0) && firstIsNow) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isSelected) contentColor else secondaryContentColor,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
@@ -567,7 +581,8 @@ private fun HourlyAxisAndIconStrip(
                 val cx = padPx + (frac * chartW)
                 val pw = placeables[i].width.toFloat()
                 val leftPx = (cx - pw * 0.5f).coerceIn(0f, (totalW - pw).coerceAtLeast(0f))
-                placeables[i].placeRelative(leftPx.roundToInt(), 0)
+                // Keep chronological left-to-right placement aligned with HourlyChartCanvas under RTL locales.
+                placeables[i].place(leftPx.roundToInt(), 0)
             }
         }
     }
@@ -849,7 +864,9 @@ private fun HourlyChartCanvas(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
                         if (!change.pressed) {
-                            latestOnSelect(xToIndex(change.position.x, size.width.toFloat(), padHPx, count))
+                            if ((event.type == PointerEventType.Release) && !change.isConsumed) {
+                                latestOnSelect(xToIndex(change.position.x, size.width.toFloat(), padHPx, count))
+                            }
                             break
                         }
                         val dx = change.position.x - startX
@@ -1605,45 +1622,78 @@ internal fun DrawScope.drawPrecipBarsAndWhiskers(
 private const val HOURLY_WHISKER_MIN_MM = 0.05
 private val HOURLY_CHART_PAD_DP = 22.dp
 
+internal data class VisibleHourlySelection(
+    val alignedPoints: List<HourlyPoint>,
+    val rawPoints: List<HourlyPoint>,
+    val firstIsNow: Boolean,
+    val firstIsAligned: Boolean,
+)
+
 /**
- * Slices up to [horizonHours] hourly points starting at the floored hour bucket of [nowEpochSec]
- * (falling back to [hourly] if none remain). When [current] is provided and index 0 falls within
- * an hour of [nowEpochSec], aligns index 0 ("Now") to [current]'s shared conditions and timestamp
- * so the anchor matches the headline and current-metrics cards. Precipitation probability and
- * volume stay on the hourly forecast bucket because [CurrentWeather] has no probability and live
- * observations may use short-window extrapolated rain rates.
+ * Slices up to [horizonHours] hourly points starting at the current hour slot (preserving the
+ * series' sub-hour UTC phase, sorting only when unsorted, and falling back to the latest slice
+ * if every entry precedes [nowEpochSec]). When [current] is provided and both `first.epochSec`
+ * and [nowEpochSec] lie within one hour of `current.epochSec`, [VisibleHourlySelection.alignedPoints]
+ * overlays index `0` directly from [current] without splicing nullable fields from the hourly bucket.
+ * [VisibleHourlySelection.rawPoints] keeps index `0` unmodified so the precipitation tab pairs its
+ * hourly probability and volume with the matching bucket timestamp and weather condition.
  */
-internal fun selectVisibleHourlyPoints(
+internal fun selectVisibleHourlySelection(
     hourly: List<HourlyPoint>,
     current: CurrentWeather?,
     nowEpochSec: Long,
     horizonHours: Int,
-): List<HourlyPoint> {
-    val currentBucket = Math.floorDiv(nowEpochSec, 3600L) * 3600L
-    val upcoming = hourly.filter { it.epochSec >= currentBucket }
-    val sliced = upcoming.ifEmpty { hourly }.take(horizonHours)
-    if (current == null || sliced.isEmpty()) return sliced
-    val first = sliced[0]
-    if (abs(first.epochSec - nowEpochSec) >= 3600L) return sliced
+): VisibleHourlySelection {
+    val safeHorizon = horizonHours.coerceAtLeast(0)
+    if (hourly.isEmpty() || safeHorizon == 0) {
+        return VisibleHourlySelection(emptyList(), emptyList(), firstIsNow = false, firstIsAligned = false)
+    }
+    val isSorted = (1 until hourly.size).all { hourly[it].epochSec >= hourly[it - 1].epochSec }
+    val sorted = if (isSorted) hourly else hourly.sortedBy { it.epochSec }
+    val phaseSec = WeightedEnsembleCombiner.dominantHourPhaseSec(sorted.asSequence().map { it.epochSec })
+    val currentBucket = WeightedEnsembleCombiner.floorToHourPhase(nowEpochSec, phaseSec)
+    val upcoming = sorted.filter { it.epochSec >= currentBucket }
+    val rawPoints = if (upcoming.isNotEmpty()) upcoming.take(safeHorizon) else sorted.takeLast(safeHorizon)
+    val first = rawPoints[0]
+
+    val firstIsNow = abs(first.epochSec - nowEpochSec) < 3600L
+    val shouldAlign = (current != null) &&
+        firstIsNow &&
+        (abs(first.epochSec - current.epochSec) < 3600L) &&
+        (abs(nowEpochSec - current.epochSec) < 3600L)
+    if (!shouldAlign) {
+        return VisibleHourlySelection(
+            alignedPoints = rawPoints,
+            rawPoints = rawPoints,
+            firstIsNow = firstIsNow,
+            firstIsAligned = false,
+        )
+    }
 
     val alignedFirst = first.copy(
-        epochSec = nowEpochSec,
+        epochSec = current.epochSec,
         condition = current.condition,
         isDay = current.isDay,
         temperatureC = current.temperatureC,
         apparentTemperatureC = current.apparentTemperatureC,
-        windSpeedKmh = current.windSpeedKmh ?: first.windSpeedKmh,
-        windGustKmh = current.windGustKmh ?: first.windGustKmh,
-        windDirectionDeg = current.windDirectionDeg ?: first.windDirectionDeg,
-        uvIndex = current.uvIndex ?: first.uvIndex,
-        surfacePressureHpa = current.surfacePressureHpa ?: first.surfacePressureHpa,
+        windSpeedKmh = current.windSpeedKmh,
+        windGustKmh = current.windGustKmh,
+        windDirectionDeg = current.windDirectionDeg,
+        uvIndex = current.uvIndex,
+        surfacePressureHpa = current.surfacePressureHpa,
     )
-    return buildList(sliced.size) {
+    val alignedPoints = buildList(rawPoints.size) {
         add(alignedFirst)
-        for (i in 1 until sliced.size) {
-            add(sliced[i])
+        for (i in 1 until rawPoints.size) {
+            add(rawPoints[i])
         }
     }
+    return VisibleHourlySelection(
+        alignedPoints = alignedPoints,
+        rawPoints = rawPoints,
+        firstIsNow = true,
+        firstIsAligned = true,
+    )
 }
 
 internal fun computeAnchorIndices(count: Int, desiredCount: Int): List<Int> {

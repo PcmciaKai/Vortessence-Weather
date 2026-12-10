@@ -125,6 +125,31 @@ object WeightedEnsembleCombiner {
     }
 
     /**
+     * Floors [epochSec] down to the nearest hourly boundary matching the sub-hour UTC [phaseSec]
+     * (for example, `0` for whole-hour UTC grids or `1800` for `:30` grids in fractional offsets).
+     */
+    internal fun floorToHourPhase(epochSec: Long, phaseSec: Long): Long {
+        val normalizedPhase = Math.floorMod(phaseSec, 3600L)
+        return Math.floorDiv(epochSec - normalizedPhase, 3600L) * 3600L + normalizedPhase
+    }
+
+    /**
+     * Returns the most frequent `epochSec mod 3600` value in [epochs] (breaking ties toward the
+     * smallest remainder, defaulting to `0L`), avoiding backward truncation of fractional-hour
+     * local top-of-hour feeds onto `:00 UTC`.
+     */
+    internal fun dominantHourPhaseSec(epochs: Sequence<Long>): Long {
+        val counts = HashMap<Long, Int>()
+        for (epoch in epochs) {
+            val phase = Math.floorMod(epoch, 3600L)
+            counts[phase] = (counts[phase] ?: 0) + 1
+        }
+        return counts.entries
+            .minWithOrNull(compareByDescending<Map.Entry<Long, Int>> { it.value }.thenBy { it.key })
+            ?.key ?: 0L
+    }
+
+    /**
      * Adjusts weights among the currently contributing [providers] so multiple variants sharing a
      * [ModelLineage] split the family's average user weight rather than double-voting.
      * A lone active contributor in its family always keeps 100% of its user weight.
@@ -353,10 +378,16 @@ object WeightedEnsembleCombiner {
     ): List<HourlyPoint> {
         val minHourlyEpoch = nowEpochSec - HOURLY_PAST_WINDOW_SEC
         val maxHourlyEpoch = nowEpochSec + HOURLY_FUTURE_WINDOW_SEC
+        val phaseSec = dominantHourPhaseSec(
+            forecasts.asSequence()
+                .flatMap { it.hourly.asSequence() }
+                .map { it.epochSec }
+                .filter { it in (minHourlyEpoch - 3600L)..(maxHourlyEpoch + 3600L) },
+        )
         val byHourBucket = sortedMapOf<Long, MutableList<Pair<WeatherProviderId, RawHourlyPoint>>>()
         for (forecast in forecasts) {
             for (point in forecast.hourly) {
-                val bucket = Math.floorDiv(point.epochSec, 3600L) * 3600L
+                val bucket = floorToHourPhase(point.epochSec, phaseSec)
                 if (bucket < minHourlyEpoch || bucket > maxHourlyEpoch) continue
                 val list = byHourBucket.getOrPut(bucket) { mutableListOf() }
                 // Avoid duplicate timestamps from the same provider in one hour bucket

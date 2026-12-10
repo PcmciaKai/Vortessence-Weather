@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -92,6 +93,7 @@ import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.UnitPreferences
 import com.vortessence.weather.core.model.WarningSeverity
 import com.vortessence.weather.core.model.WeatherWarning
+import com.vortessence.weather.data.ensemble.WeightedEnsembleCombiner
 import com.vortessence.weather.data.science.MeteorologyMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -674,13 +676,18 @@ fun AirQualityCard(
             AqiScale.US -> airQuality.hourlyUsAqi.ifEmpty { airQuality.hourlyEuropeanAqi }
         }
     }
-    val visibleHourly = remember(rawHourlySeries, nowEpochSec) {
-        val currentBucket = Math.floorDiv(nowEpochSec, 3600L) * 3600L
-        val upcoming = rawHourlySeries.filter { it.epochSec >= currentBucket }
-        upcoming.ifEmpty { rawHourlySeries }.take(24)
+    val aqiSelection = remember(rawHourlySeries, currentAqiValue, nowEpochSec, airQuality.fetchedAtEpochSec) {
+        selectVisibleAqiSelection(
+            series = rawHourlySeries,
+            currentAqiValue = currentAqiValue,
+            nowEpochSec = nowEpochSec,
+            currentEpochSec = airQuality.fetchedAtEpochSec,
+            horizonHours = 24,
+        )
     }
+    val visibleHourly = aqiSelection.points
 
-    var selectedIndex by rememberSaveable(visibleHourly.size, aqiScale) { mutableIntStateOf(0) }
+    var selectedIndex by rememberSaveable(nowEpochSec, visibleHourly.size, aqiScale) { mutableIntStateOf(0) }
     val clampedIndex = if (visibleHourly.isEmpty()) 0 else selectedIndex.coerceIn(0, visibleHourly.lastIndex)
     val selectedPoint = visibleHourly.getOrNull(clampedIndex)
 
@@ -726,13 +733,18 @@ fun AirQualityCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (clampedIndex != 0) {
+                        val resetLabel = if (aqiSelection.firstIsNow) {
+                            "Now"
+                        } else {
+                            TimeFormatHelper.formatHourShort(visibleHourly[0].epochSec, timezoneId, use24Hour, locale)
+                        }
                         Surface(
                             onClick = { selectAqiIndex(0) },
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.secondaryContainer,
                         ) {
                             Text(
-                                text = "Now",
+                                text = resetLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -813,6 +825,7 @@ fun AirQualityCard(
                     points = visibleHourly,
                     anchorIndices = anchorIndices,
                     selectedIndex = clampedIndex,
+                    firstIsNow = aqiSelection.firstIsNow,
                     timezoneId = timezoneId,
                     use24Hour = use24Hour,
                     locale = locale,
@@ -871,11 +884,52 @@ fun AirQualityCard(
     }
 }
 
+internal data class VisibleAqiSelection(
+    val points: List<TimestampValue>,
+    val firstIsNow: Boolean,
+    val firstIsAligned: Boolean,
+)
+
+internal fun selectVisibleAqiSelection(
+    series: List<TimestampValue>,
+    currentAqiValue: Int,
+    nowEpochSec: Long,
+    currentEpochSec: Long = nowEpochSec,
+    horizonHours: Int = 24,
+): VisibleAqiSelection {
+    val safeHorizon = horizonHours.coerceAtLeast(0)
+    if (series.isEmpty() || safeHorizon == 0) {
+        return VisibleAqiSelection(emptyList(), firstIsNow = false, firstIsAligned = false)
+    }
+    val isSorted = (1 until series.size).all { series[it].epochSec >= series[it - 1].epochSec }
+    val sorted = if (isSorted) series else series.sortedBy { it.epochSec }
+    val phaseSec = WeightedEnsembleCombiner.dominantHourPhaseSec(sorted.asSequence().map { it.epochSec })
+    val currentBucket = WeightedEnsembleCombiner.floorToHourPhase(nowEpochSec, phaseSec)
+    val upcoming = sorted.filter { it.epochSec >= currentBucket }
+    val sliced = if (upcoming.isNotEmpty()) upcoming.take(safeHorizon) else sorted.takeLast(safeHorizon)
+    val first = sliced[0]
+    val firstIsNow = abs(first.epochSec - nowEpochSec) < 3600L
+    val shouldAlign = firstIsNow &&
+        (abs(first.epochSec - currentEpochSec) < 3600L) &&
+        (abs(nowEpochSec - currentEpochSec) < 3600L)
+    if (!shouldAlign) {
+        return VisibleAqiSelection(sliced, firstIsNow = firstIsNow, firstIsAligned = false)
+    }
+    val aligned = buildList(sliced.size) {
+        add(first.copy(epochSec = currentEpochSec, value = currentAqiValue.toDouble()))
+        for (i in 1 until sliced.size) {
+            add(sliced[i])
+        }
+    }
+    return VisibleAqiSelection(aligned, firstIsNow = true, firstIsAligned = true)
+}
+
 @Composable
 private fun HourlyAqiTimeAxis(
     points: List<TimestampValue>,
     anchorIndices: List<Int>,
     selectedIndex: Int,
+    firstIsNow: Boolean,
     timezoneId: String,
     use24Hour: Boolean,
     locale: Locale,
@@ -897,7 +951,7 @@ private fun HourlyAqiTimeAxis(
                 val pt = points[idx]
                 val isSelected = idx == selectedIndex
                 Text(
-                    text = if (idx == 0) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
+                    text = if ((idx == 0) && firstIsNow) "Now" else TimeFormatHelper.formatHourShort(pt.epochSec, timezoneId, use24Hour, locale),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isSelected) contentColor else secondaryContentColor,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
@@ -932,7 +986,8 @@ private fun HourlyAqiTimeAxis(
                 val cx = padPx + (frac * chartW)
                 val pw = placeables[i].width.toFloat()
                 val leftPx = (cx - pw * 0.5f).coerceIn(0f, (totalW - pw).coerceAtLeast(0f))
-                placeables[i].placeRelative(leftPx.roundToInt(), 0)
+                // Keep chronological left-to-right placement aligned with HourlyAqiChartCanvas under RTL locales.
+                placeables[i].place(leftPx.roundToInt(), 0)
             }
         }
     }
@@ -980,9 +1035,11 @@ private fun HourlyAqiChartCanvas(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
                         if (!change.pressed) {
-                            val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
-                            val frac = ((change.position.x - padHPx) / chartW).coerceIn(0f, 1f)
-                            latestOnSelect((frac * (count - 1)).roundToInt().coerceIn(0, count - 1))
+                            if ((event.type == PointerEventType.Release) && !change.isConsumed) {
+                                val chartW = (size.width - padHPx * 2f).coerceAtLeast(1f)
+                                val frac = ((change.position.x - padHPx) / chartW).coerceIn(0f, 1f)
+                                latestOnSelect((frac * (count - 1)).roundToInt().coerceIn(0, count - 1))
+                            }
                             break
                         }
                         val dx = change.position.x - startX

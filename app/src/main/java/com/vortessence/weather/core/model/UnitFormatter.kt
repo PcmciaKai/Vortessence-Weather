@@ -1,5 +1,7 @@
 package com.vortessence.weather.core.model
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -26,7 +28,7 @@ object UnitFormatter {
         if (!celsius.isFinite()) return "--"
         val converted = convertTemperature(celsius, unit)
         val formattedNumber = if (decimals <= 0) {
-            val rounded = converted.roundToInt()
+            val rounded = BigDecimal.valueOf(converted).setScale(0, RoundingMode.HALF_UP).toInt()
             // Avoid "-0°"
             val normalized = if (rounded == 0) 0 else rounded
             normalized.toString()

@@ -7,12 +7,17 @@ import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.vortessence.weather.WeatherApplication
+import com.vortessence.weather.core.model.DailyPoint
+import com.vortessence.weather.core.model.HourlyPoint
 import com.vortessence.weather.core.model.LocationMode
 import com.vortessence.weather.core.model.UnitFormatter
 import com.vortessence.weather.core.model.WeatherPlace
 import com.vortessence.weather.core.model.WeatherSnapshot
+import com.vortessence.weather.data.ensemble.WeightedEnsembleCombiner
 import com.vortessence.weather.ui.weather.components.TimeFormatHelper
 import kotlinx.coroutines.flow.first
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -114,28 +119,26 @@ object WeatherWidgetUpdater {
 
             if (targetPlace != null && snapshot != null) {
                 val current = snapshot.current
-                val today = snapshot.daily.firstOrNull()
+                val slice = selectWidgetSnapshotSlice(snapshot, slotCount = 4)
+                val today = slice.today
+                val upcomingHourly = slice.upcomingHourly
                 val tempText = UnitFormatter.formatTemperature(
                     current.temperatureC.weightedMean,
                     units.temperature,
+                    locale = locale,
                 )
                 val feelsText = "Feels ${
                     UnitFormatter.formatTemperature(
                         current.apparentTemperatureC.weightedMean,
                         units.temperature,
+                        locale = locale,
                     )
                 }"
                 val hiLoText = today?.let { d ->
-                    val hi = UnitFormatter.formatTemperature(d.temperatureMaxC.weightedMean, units.temperature)
-                    val lo = UnitFormatter.formatTemperature(d.temperatureMinC.weightedMean, units.temperature)
+                    val hi = UnitFormatter.formatTemperature(d.temperatureMaxC.weightedMean, units.temperature, locale = locale)
+                    val lo = UnitFormatter.formatTemperature(d.temperatureMinC.weightedMean, units.temperature, locale = locale)
                     "H: $hi L: $lo"
                 }.orEmpty()
-
-                val nowEpochSec = System.currentTimeMillis() / 1000L
-                val currentHourBucket = Math.floorDiv(maxOf(snapshot.fetchedAtEpochSec, nowEpochSec), 3600L) * 3600L
-                val upcomingHourly = snapshot.hourly
-                    .filter { it.epochSec >= currentHourBucket }
-                    .ifEmpty { snapshot.hourly }
 
                 val precipPct = upcomingHourly.firstOrNull()?.precipitationProbabilityPercent?.weightedMean
                     ?.roundToInt()
@@ -186,5 +189,36 @@ object WeatherWidgetUpdater {
             WeatherGlanceWidget().update(context, glanceId)
         }
         return (targetPlace != null) && (snapshot != null)
+    }
+
+    internal data class WidgetSnapshotSlice(
+        val today: DailyPoint?,
+        val upcomingHourly: List<HourlyPoint>,
+    )
+
+    /**
+     * Anchors the widget's "today" daily summary and hourly strip to [WeatherSnapshot.fetchedAtEpochSec]
+     * so they stay aligned with the displayed [WeatherSnapshot.current] and updated timestamp when
+     * re-rendering a cached snapshot without fetching fresh data.
+     */
+    internal fun selectWidgetSnapshotSlice(
+        snapshot: WeatherSnapshot,
+        slotCount: Int = 4,
+    ): WidgetSnapshotSlice {
+        val anchorEpochSec = snapshot.fetchedAtEpochSec
+        val zone = runCatching { ZoneId.of(snapshot.timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val todayIso = Instant.ofEpochSecond(anchorEpochSec).atZone(zone).toLocalDate().toString()
+        val today = snapshot.daily.firstOrNull { it.localDateIso == todayIso } ?: snapshot.daily.firstOrNull()
+
+        val hourly = snapshot.hourly
+        if (hourly.isEmpty()) return WidgetSnapshotSlice(today = today, upcomingHourly = emptyList())
+        val isSorted = (1 until hourly.size).all { hourly[it].epochSec >= hourly[it - 1].epochSec }
+        val sorted = if (isSorted) hourly else hourly.sortedBy { it.epochSec }
+        val phaseSec = WeightedEnsembleCombiner.dominantHourPhaseSec(sorted.asSequence().map { it.epochSec })
+        val currentHourBucket = WeightedEnsembleCombiner.floorToHourPhase(anchorEpochSec, phaseSec)
+        val upcoming = sorted
+            .filter { it.epochSec >= currentHourBucket }
+            .ifEmpty { sorted.takeLast(slotCount.coerceAtLeast(0) + 1) }
+        return WidgetSnapshotSlice(today = today, upcomingHourly = upcoming)
     }
 }
