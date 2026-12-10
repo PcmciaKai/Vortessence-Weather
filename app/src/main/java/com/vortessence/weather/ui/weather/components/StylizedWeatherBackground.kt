@@ -15,12 +15,17 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import android.graphics.BlendMode as AndroidBlendMode
+import android.graphics.ComposeShader
+import android.graphics.RadialGradient as AndroidRadialGradient
+import android.graphics.Shader
+import android.graphics.SweepGradient as AndroidSweepGradient
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.Lifecycle
@@ -818,11 +823,30 @@ private val HailPool: List<HailSpec> = List(MAX_HAIL_PELLETS) { i ->
 }
 
 private val SunRaySpecs = listOf(
-    SunRaySpec(112f, 8.5f, 0.96f, 2.4f, TWO_PI / 8.7, TWO_PI / 5.9, 0.4, 0.04f, 0.16f),
-    SunRaySpec(132f, 11.0f, 1.12f, 2.8f, TWO_PI / 11.3, TWO_PI / 7.4, 1.9, 0.03f, 0.15f),
-    SunRaySpec(151f, 9.0f, 1.04f, 2.1f, TWO_PI / 9.5, TWO_PI / 6.3, 3.4, 0.04f, 0.17f),
-    SunRaySpec(168f, 10.5f, 0.94f, 2.5f, TWO_PI / 12.1, TWO_PI / 8.1, 4.7, 0.02f, 0.13f),
-    SunRaySpec(95f, 7.5f, 0.82f, 1.9f, TWO_PI / 7.9, TWO_PI / 5.2, 5.6, 0.03f, 0.12f),
+    SunRaySpec(98f, 16.5f, 0.86f, 2.2f, TWO_PI / 8.7, TWO_PI / 6.4, 5.4, 0.020f, 0.105f),
+    SunRaySpec(117f, 19.0f, 1.02f, 2.6f, TWO_PI / 10.3, TWO_PI / 7.3, 0.5, 0.028f, 0.130f),
+    SunRaySpec(136f, 22.0f, 1.14f, 3.0f, TWO_PI / 12.1, TWO_PI / 8.5, 2.1, 0.025f, 0.128f),
+    SunRaySpec(154f, 19.5f, 1.04f, 2.4f, TWO_PI / 9.7, TWO_PI / 6.9, 3.6, 0.028f, 0.132f),
+    SunRaySpec(170f, 17.5f, 0.92f, 2.3f, TWO_PI / 11.9, TWO_PI / 8.9, 4.8, 0.018f, 0.100f),
+)
+
+private const val SUN_RAY_SWEEP_SEGMENTS = 16
+private const val SUN_RAY_CENTER_DEG = 180f
+private const val SUN_RAY_CENTER_FRAC = 0.5f
+
+private val SunRayRadialPositions = floatArrayOf(
+    0.00f, 0.08f, 0.16f, 0.28f, 0.42f, 0.58f, 0.74f, 0.88f, 1.00f,
+)
+private val SunRayRadialColors = intArrayOf(
+    0x2EFFFBE6,
+    0xB8FFF9DD.toInt(),
+    0xFFFFF7D4.toInt(),
+    0xC4FFF3C9.toInt(),
+    0x78FFEEC0,
+    0x3DFFEBB4,
+    0x1AFFEAAC,
+    0x07FFE8A4,
+    0x00FFE69E,
 )
 
 internal val ShootingStarSchedule = listOf(
@@ -946,22 +970,62 @@ private fun buildRadialBrush(colors: List<Color>, stops: List<Float>? = null): B
         )
     }
 
-private fun buildSunRayPath(origin: Offset, spec: SunRaySpec, maxExtent: Float): Path {
-    val length = maxExtent * spec.lengthFrac
-    val radLeft = Math.toRadians((spec.baseAngleDeg - spec.halfSpreadDeg).toDouble())
-    val radRight = Math.toRadians((spec.baseAngleDeg + spec.halfSpreadDeg).toDouble())
-    return Path().apply {
-        moveTo(origin.x, origin.y)
-        lineTo(
-            origin.x + (cos(radLeft) * length).toFloat(),
-            origin.y + (sin(radLeft) * length).toFloat(),
-        )
-        lineTo(
-            origin.x + (cos(radRight) * length).toFloat(),
-            origin.y + (sin(radRight) * length).toFloat(),
-        )
+private class CachedSunRay(
+    val brush: ShaderBrush,
+    val path: Path,
+)
+
+/** C2-continuous angular envelope (`cos^3`) so sunbeams dissolve into the sky with no hard edges. */
+internal fun sunRayAngularFalloff(normalizedOffset: Float): Float {
+    val clamped = kotlin.math.abs(normalizedOffset).coerceIn(0f, 1f)
+    val c = cos(clamped * (PI * 0.5)).toFloat()
+    return c * c * c
+}
+
+private fun buildSoftSunRay(spec: SunRaySpec, maxExtent: Float): CachedSunRay {
+    val length = (maxExtent * spec.lengthFrac).coerceAtLeast(1f)
+    val halfSpreadFrac = (spec.halfSpreadDeg / 360f).coerceIn(0.01f, 0.22f)
+    val stopCount = SUN_RAY_SWEEP_SEGMENTS + 3
+    val sweepColors = IntArray(stopCount)
+    val sweepPositions = FloatArray(stopCount)
+
+    // Center the beam at 180° (0.5) far from the 0°/360° sweep wrap seam.
+    sweepPositions[0] = 0f
+    sweepColors[0] = 0x00FFFFFF
+    for (i in 0..SUN_RAY_SWEEP_SEGMENTS) {
+        val u = -1f + (2f * i) / SUN_RAY_SWEEP_SEGMENTS
+        val alphaByte = (sunRayAngularFalloff(u) * 255f + 0.5f).toInt().coerceIn(0, 255)
+        sweepPositions[i + 1] = SUN_RAY_CENTER_FRAC + u * halfSpreadFrac
+        sweepColors[i + 1] = (alphaByte shl 24) or 0x00FFFFFF
+    }
+    sweepPositions[stopCount - 1] = 1f
+    sweepColors[stopCount - 1] = 0x00FFFFFF
+
+    val radialShader = AndroidRadialGradient(
+        0f,
+        0f,
+        length,
+        SunRayRadialColors,
+        SunRayRadialPositions,
+        Shader.TileMode.CLAMP,
+    )
+    val sweepShader = AndroidSweepGradient(0f, 0f, sweepColors, sweepPositions)
+    val brush = ShaderBrush(ComposeShader(radialShader, sweepShader, AndroidBlendMode.DST_IN))
+
+    // Pad the bounding sector past the zero-alpha sweep and radial radii to limit GPU overdraw
+    // without ever clipping a visible edge.
+    val padHalfDeg = spec.halfSpreadDeg + 2.5f
+    val padHalfRad = Math.toRadians(padHalfDeg.toDouble())
+    val outerRadius = (length / cos(padHalfRad).coerceAtLeast(0.5)).toFloat()
+    val radLeft = Math.toRadians((SUN_RAY_CENTER_DEG - padHalfDeg).toDouble())
+    val radRight = Math.toRadians((SUN_RAY_CENTER_DEG + padHalfDeg).toDouble())
+    val path = Path().apply {
+        moveTo(0f, 0f)
+        lineTo((cos(radLeft) * outerRadius).toFloat(), (sin(radLeft) * outerRadius).toFloat())
+        lineTo((cos(radRight) * outerRadius).toFloat(), (sin(radRight) * outerRadius).toFloat())
         close()
     }
+    return CachedSunRay(brush = brush, path = path)
 }
 
 private fun DrawScope.drawScaledRadial(
@@ -1149,19 +1213,8 @@ fun StylizedWeatherBackground(
                 } else {
                     null
                 }
-                val sunRayBrush = if (scene.sunRayStrength > 0f) {
-                    Brush.radialGradient(
-                        0f to Color(0xD8FFF8DA),
-                        0.45f to Color(0x52FFEBB3),
-                        1f to Color.Transparent,
-                        center = sunCenter,
-                        radius = (maxExtent * 0.92f).coerceAtLeast(1f),
-                    )
-                } else {
-                    null
-                }
-                val sunRayPaths = if (scene.sunRayStrength > 0f) {
-                    Array(SunRaySpecs.size) { i -> buildSunRayPath(sunCenter, SunRaySpecs[i], maxExtent) }
+                val sunRays = if (scene.sunRayStrength > 0f) {
+                    Array(SunRaySpecs.size) { i -> buildSoftSunRay(SunRaySpecs[i], maxExtent) }
                 } else {
                     null
                 }
@@ -1325,17 +1378,23 @@ fun StylizedWeatherBackground(
                             alpha = (strength * (0.84f + 0.16f * pulseB)).coerceIn(0f, 1f),
                         )
                     }
-                    if ((sunRayBrush != null) && (sunRayPaths != null)) {
+                    if (sunRays != null) {
                         for (i in SunRaySpecs.indices) {
                             val ray = SunRaySpecs[i]
-                            val angleOffset = sin(elapsedSec * ray.swaySpeedRad + ray.phase).toFloat() * ray.swayAmpDeg
+                            val angleDeg = (ray.baseAngleDeg - SUN_RAY_CENTER_DEG) +
+                                sin(elapsedSec * ray.swaySpeedRad + ray.phase).toFloat() * ray.swayAmpDeg
                             val pulse = ((sin(elapsedSec * ray.pulseSpeedRad + ray.phase * 1.7) + 1.0) * 0.5).toFloat()
                             val rayAlpha = lerp(ray.minAlpha, ray.maxAlpha, pulse) * scene.sunRayStrength
-                            rotate(degrees = angleOffset, pivot = sunCenter) {
+                            if (rayAlpha <= 0.002f) continue
+                            val cached = sunRays[i]
+                            withTransform({
+                                translate(left = sunCenter.x, top = sunCenter.y)
+                                rotate(degrees = angleDeg, pivot = Offset.Zero)
+                            }) {
                                 drawPath(
-                                    path = sunRayPaths[i],
-                                    brush = sunRayBrush,
-                                    alpha = rayAlpha.coerceIn(0f, 0.35f),
+                                    path = cached.path,
+                                    brush = cached.brush,
+                                    alpha = rayAlpha.coerceIn(0f, 0.25f),
                                 )
                             }
                         }

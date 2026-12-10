@@ -117,6 +117,25 @@ class StylizedWeatherBackgroundTest {
     }
 
     @Test
+    fun sunRayAngularFalloffIsSymmetricAndFeathersSmoothlyToZero() {
+        assertEquals(1f, sunRayAngularFalloff(0f), 1e-6f)
+        assertEquals(0f, sunRayAngularFalloff(-1f), 1e-6f)
+        assertEquals(0f, sunRayAngularFalloff(1f), 1e-6f)
+        assertEquals(0f, sunRayAngularFalloff(1.5f), 1e-6f)
+
+        var prev = sunRayAngularFalloff(0f)
+        for (step in 1..10) {
+            val u = step / 10f
+            val pos = sunRayAngularFalloff(u)
+            val neg = sunRayAngularFalloff(-u)
+            assertEquals("Falloff must be symmetric at u=$u", pos, neg, 1e-6f)
+            assertTrue("Falloff must strictly decrease at u=$u ($pos >= $prev)", pos < prev)
+            prev = pos
+        }
+        assertTrue("Outer flank should already be nearly invisible", sunRayAngularFalloff(0.85f) < 0.02f)
+    }
+
+    @Test
     fun allSkyPalettesUseOpaqueCardScrim() {
         for (condition in WeatherCondition.entries) {
             for (isDay in listOf(true, false)) {
