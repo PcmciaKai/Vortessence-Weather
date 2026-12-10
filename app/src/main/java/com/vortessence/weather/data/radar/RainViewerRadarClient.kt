@@ -89,6 +89,13 @@ class RainViewerRadarClient(
          * Keyless, simplified, uncluttered World Light/Dark Gray Canvas basemap tiles (Esri ArcGIS
          * Online, `{z}/{y}/{x}` order). Native light and dark styles remove visual topographic
          * noise so precipitation overlays stand out clearly without client-side inversion.
+         *
+         * TODO(basemap-2029): Replace Esri's legacy World Light/Dark Gray Canvas raster services
+         *  (in Mature Support, scheduled for retirement in December 2029) with a fully FOSS/open
+         *  basemap well before sunset. Intentionally kept as of December 2026 to avoid adding
+         *  ~10-13.5 MB/ABI for MapLibre Native; re-evaluate leaner FOSS vector renderers or open
+         *  muted raster tiles when migrating. See root `AGENTS.md` for full context and files to
+         *  update.
          */
         fun basemapTileUrl(z: Int, x: Int, y: Int, darkStyle: Boolean = false): String {
             val layer = if (darkStyle) "World_Dark_Gray_Base" else "World_Light_Gray_Base"
@@ -98,6 +105,9 @@ class RainViewerRadarClient(
         /**
          * Sparse, international (English) transparent city & border reference labels drawn ABOVE
          * the precipitation radar layer so place names remain readable even under heavy rain.
+         *
+         * Uses the same legacy Esri Canvas service scheduled for retirement in December 2029;
+         * see [basemapTileUrl] and root `AGENTS.md`.
          */
         fun labelsTileUrl(z: Int, x: Int, y: Int, darkStyle: Boolean = false): String {
             val layer = if (darkStyle) "World_Dark_Gray_Reference" else "World_Light_Gray_Reference"

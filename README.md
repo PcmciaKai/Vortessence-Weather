@@ -29,7 +29,7 @@ The app retrieves weather, map, and alert data at runtime from third-party publi
 - **United States forecasts & alerts:** [NOAA / National Weather Service](https://www.weather.gov/) (public domain)
 - **European weather warnings:** EUMETNET – [MeteoAlarm](https://www.meteoalarm.org/) (CC BY 4.0 equivalent with additional redistribution terms). *Time delays between this app and www.meteoalarm.org are possible. For the most up-to-date awareness information as published by the participating National Meteorological and Hydrological Services, please refer to www.meteoalarm.org.*
 - **Rain radar overlay:** [RainViewer](https://www.rainviewer.com/) Weather Maps API (free public tier is for personal, educational, and small-scale non-commercial use)
-- **Radar basemap:** Powered by Esri (`Sources: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS User Community` — governed by Esri's terms of use; legacy unauthenticated [ArcGIS Online](https://www.arcgis.com/) canvas tiles)
+- **Radar basemap:** Powered by Esri (`Sources: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS User Community` — governed by Esri's terms of use; legacy unauthenticated [ArcGIS Online](https://www.arcgis.com/) canvas tiles, scheduled for retirement in December 2029 and planned to be replaced with an open basemap — see [AGENTS.md](AGENTS.md))
 
 ## Screenshots
 TO BE ADDED IN A LATER STAGE
