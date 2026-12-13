@@ -1,0 +1,2 @@
+- Added upcoming equinoxes and solstices (with hemisphere-aware names, local dates and times, and day countdowns) to the expandable details of the Sun & Moon panel
+- Added a "Support this app" option and info dialog in Settings

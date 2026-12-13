@@ -89,6 +89,34 @@ object TimeFormatHelper {
         return zdt.format(cachedFormatter("d MMM", locale))
     }
 
+    fun formatDateWithYearFromEpoch(
+        epochSec: Long,
+        timezoneId: String,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val zone = resolveZone(timezoneId)
+        val zdt = Instant.ofEpochSecond(epochSec).atZone(zone)
+        return zdt.format(cachedFormatter("d MMM yyyy", locale))
+    }
+
+    /**
+     * Formats calendar days remaining until a future event relative to [referenceDate]
+     * (`"Today"`, `"Tomorrow"`, `"In 8 days"`).
+     */
+    fun formatDaysUntilRelative(
+        targetEpochSec: Long,
+        referenceDate: LocalDate,
+        timezoneId: String,
+    ): String {
+        val zone = resolveZone(timezoneId)
+        val targetDate = Instant.ofEpochSecond(targetEpochSec).atZone(zone).toLocalDate()
+        return when (val days = java.time.temporal.ChronoUnit.DAYS.between(referenceDate, targetDate).coerceAtLeast(0L)) {
+            0L -> "Today"
+            1L -> "Tomorrow"
+            else -> "In $days days"
+        }
+    }
+
     fun formatDurationHoursMinutes(durationSec: Long): String {
         val totalMinutes = (durationSec / 60L).coerceAtLeast(0L)
         val hours = totalMinutes / 60L

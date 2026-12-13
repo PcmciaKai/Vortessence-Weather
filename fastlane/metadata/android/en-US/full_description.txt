@@ -1,0 +1,14 @@
+A free and open-source weather app for Android that blends global physics, AI, and regional meteorological models into a single ensemble forecast — with uncertainty ranges, animated rain radar, severe weather alerts, air quality and pollen tracking, and Material 3 Expressive home screen widgets.
+
+- Multi-Model Weighted Ensemble: Combines up to 16 forecast sources (14 enabled by default) across global physics models (ECMWF IFS HRES 9 km, UK Met Office, DWD ICON, NOAA GFS, Canada GEM, Météo-France AROME/ARPEGE), AI models (ECMWF AIFS, optional NOAA AIGFS), and auto-filtered regional services (DWD MOSMIX via Bright Sky, MeteoSwiss ICON-CH, KNMI HARMONIE-AROME, MET Norway MEPS, SMHI SNOW1g, NOAA/NWS NDFD, JMA MSM).
+- Lineage Balancing & Uncertainty Bands: Customize per-provider weights with optional lineage balancing so related models are not double-counted, paired with weighted-median forecasts and selectable min–max or ±1σ uncertainty bands.
+- Interactive Hourly & Multi-Day Graphs: Swipeable 24-hour and 48-hour charts (temperature, precipitation, wind, UV, and pressure) and up to 10-day daily charts with ensemble spread overlays and haptic scrubbing.
+- Current Conditions, Sun & Moon: At-a-glance humidity, UV index, wind, and pressure trend, expandable to dew point, visibility, wind gusts, and cloud cover — plus a live solar elevation arc, golden/blue hour, twilight phases, upcoming equinoxes and solstices, and moon phase details for today and tomorrow.
+- Animated Rain Radar: Interactive precipitation radar powered by RainViewer over switchable light and dark basemaps with zoom, pan, recenter, and timeline playback controls.
+- Official Weather Warnings: Automatic severe weather alerts (with manual source override or off toggle) from DWD via Bright Sky (Germany), NOAA/NWS (United States), and MeteoAlarm (Europe).
+- Air Quality & Pollen Tracking: European and US AQI ratings with 24-hour trends and pollutant breakdowns (PM2.5, PM10, NO₂, O₃, SO₂, CO), plus European CAMS pollen forecasts across 6 species with optional per-species allergy sensitivity scaling.
+- Customizable Layout & Units: Reorder or hide forecast panels (skipping hidden data requests) and configure units for temperature, wind, precipitation, pressure, visibility, AQI scale, and clock format.
+- Material 3 Expressive Widgets: Two Jetpack Glance home screen widgets (Weather Expressive with 7 shapes and a resizable Weather Pill) with per-widget place selection, surface styles, and optional hourly background updates.
+- Adaptive & Privacy-First: Animated stylized sky backgrounds with reduced-motion support, offline SQLite caching, and responsive layouts for phones, tablets, foldables, and desktops.
+
+No ads, no tracking, no accounts required, and no Google Play Services.

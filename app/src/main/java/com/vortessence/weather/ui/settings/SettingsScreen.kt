@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Card
@@ -59,6 +61,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,9 +141,14 @@ fun SettingsScreen(
         settings.lineageBalancing
     var draggingPanel by remember { mutableStateOf<WeatherPanelId?>(null) }
     var panelResetNonce by remember { mutableIntStateOf(0) }
+    var showSupportDialog by rememberSaveable { mutableStateOf(value = false) }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val gridState = rememberLazyStaggeredGridState()
     val backLabel = stringResource(R.string.action_back)
+
+    if (showSupportDialog) {
+        SupportDialog { showSupportDialog = false }
+    }
 
     val layoutDirection = LocalLayoutDirection.current
 
@@ -520,6 +528,47 @@ fun SettingsScreen(
                 item(key = "about_licenses", contentType = "settings_about") {
                     SettingsSectionCard(title = "About & Licenses") {
                         AboutAndLicensesSection()
+                    }
+                }
+
+                // 7. Support this app
+                item(key = "support_app", contentType = "settings_support") {
+                    Card(
+                        onClick = { showSupportDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .handPointer(),
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Favorite,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_support_row),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }

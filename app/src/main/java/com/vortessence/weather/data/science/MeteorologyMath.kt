@@ -3,6 +3,7 @@ package com.vortessence.weather.data.science
 import com.vortessence.weather.core.model.PressureTrend
 import com.vortessence.weather.core.model.SunMoonData
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.PI
 import kotlin.math.asin
@@ -532,6 +533,169 @@ object MeteorologyMath {
             nextMajorMoonPhaseName = nextPhaseName,
             nextMajorMoonPhaseEpochSec = nextPhaseEpoch,
         )
+    }
+
+    enum class SeasonalEventType {
+        MARCH_EQUINOX,
+        JUNE_SOLSTICE,
+        SEPTEMBER_EQUINOX,
+        DECEMBER_SOLSTICE,
+    }
+
+    data class SeasonalEvent(
+        val type: SeasonalEventType,
+        val epochSec: Long,
+    )
+
+    private data class SeasonalPeriodicTerm(
+        val a: Double,
+        val bDeg: Double,
+        val cDegPerCentury: Double,
+    )
+
+    // Jean Meeus, Astronomical Algorithms (2nd ed.), Chapter 27, Table 27.C (24 periodic terms)
+    private val SEASONAL_PERIODIC_TERMS = listOf(
+        SeasonalPeriodicTerm(485.0, 324.96, 1_934.136),
+        SeasonalPeriodicTerm(203.0, 337.23, 32_964.467),
+        SeasonalPeriodicTerm(199.0, 342.08, 20.186),
+        SeasonalPeriodicTerm(182.0, 27.85, 445_267.112),
+        SeasonalPeriodicTerm(156.0, 73.14, 45_036.886),
+        SeasonalPeriodicTerm(136.0, 171.52, 22_518.443),
+        SeasonalPeriodicTerm(77.0, 222.54, 65_928.934),
+        SeasonalPeriodicTerm(74.0, 296.72, 3_034.906),
+        SeasonalPeriodicTerm(70.0, 243.58, 9_037.513),
+        SeasonalPeriodicTerm(58.0, 119.81, 33_718.147),
+        SeasonalPeriodicTerm(52.0, 297.17, 150.678),
+        SeasonalPeriodicTerm(50.0, 21.02, 2_281.226),
+        SeasonalPeriodicTerm(45.0, 247.54, 29_929.562),
+        SeasonalPeriodicTerm(44.0, 325.15, 31_555.956),
+        SeasonalPeriodicTerm(29.0, 60.93, 4_443.417),
+        SeasonalPeriodicTerm(18.0, 155.12, 67_555.328),
+        SeasonalPeriodicTerm(17.0, 288.79, 4_562.452),
+        SeasonalPeriodicTerm(16.0, 198.04, 62_894.029),
+        SeasonalPeriodicTerm(14.0, 199.76, 31_436.921),
+        SeasonalPeriodicTerm(12.0, 95.39, 14_577.848),
+        SeasonalPeriodicTerm(12.0, 287.11, 31_931.756),
+        SeasonalPeriodicTerm(12.0, 320.81, 34_777.259),
+        SeasonalPeriodicTerm(9.0, 227.73, 1_222.114),
+        SeasonalPeriodicTerm(8.0, 15.45, 16_859.074),
+    )
+
+    /**
+     * Approximate Delta-T (TT - UT) in seconds using NASA/Espenak-Meeus polynomials.
+     */
+    private fun approximateDeltaTSeconds(year: Int): Double {
+        val y = year.toDouble()
+        return when (year) {
+            in 2005..2050 -> {
+                val t = y - 2000.0
+                62.92 + 0.32217 * t + 0.005589 * t * t
+            }
+            in 1986..2004 -> {
+                val t = y - 2000.0
+                63.86 + 0.3345 * t - 0.060374 * t * t +
+                    0.0017275 * t * t * t + 0.000651814 * t * t * t * t +
+                    0.00002373599 * t * t * t * t * t
+            }
+            in 2051..2150 -> {
+                val u = (y - 1820.0) / 100.0
+                -20.0 + 32.0 * u * u - 0.5628 * (2150.0 - y)
+            }
+            else -> {
+                val u = (y - 1820.0) / 100.0
+                -20.0 + 32.0 * u * u
+            }
+        }
+    }
+
+    /**
+     * Computes the UTC epoch second of an equinox or solstice in [year] via Meeus Ch. 27
+     * (Table 27.B + Table 27.C periodic corrections, accurate to < 1 minute for 1951–2050).
+     */
+    fun seasonalEventEpochSec(year: Int, type: SeasonalEventType): Long {
+        val safeYear = year.coerceIn(1, 10_000)
+        val y = (safeYear - 2000.0) / 1000.0
+        val y2 = y * y
+        val y3 = y2 * y
+        val y4 = y2 * y2
+
+        val jde0 = when (type) {
+            SeasonalEventType.MARCH_EQUINOX ->
+                2_451_623.80984 + 365_242.37404 * y + 0.05169 * y2 - 0.00411 * y3 - 0.00057 * y4
+            SeasonalEventType.JUNE_SOLSTICE ->
+                2_451_716.56767 + 365_241.62603 * y + 0.00325 * y2 + 0.00888 * y3 - 0.00030 * y4
+            SeasonalEventType.SEPTEMBER_EQUINOX ->
+                2_451_810.21715 + 365_242.01767 * y - 0.11575 * y2 + 0.00337 * y3 + 0.00078 * y4
+            SeasonalEventType.DECEMBER_SOLSTICE ->
+                2_451_900.05952 + 365_242.74049 * y - 0.06223 * y2 - 0.00823 * y3 + 0.00032 * y4
+        }
+
+        val t = (jde0 - 2_451_545.0) / 36_525.0
+        val wRad = (35_999.373 * t - 2.47) * DEG_TO_RAD
+        val deltaLambda = 1.0 + 0.0334 * cos(wRad) + 0.0007 * cos(2.0 * wRad)
+
+        val periodicSum = SEASONAL_PERIODIC_TERMS.sumOf { term ->
+            term.a * cos((term.bDeg + term.cDegPerCentury * t) * DEG_TO_RAD)
+        }
+
+        val jde = jde0 + (0.00001 * periodicSum) / deltaLambda
+        val deltaTSec = approximateDeltaTSeconds(safeYear)
+        return J2000_EPOCH_SEC + ((jde - 2_451_545.0) * 86_400.0 - deltaTSec).roundToLong()
+    }
+
+    /**
+     * Returns all four equinoxes and solstices for [year] in chronological order.
+     */
+    fun seasonalEventsForYear(year: Int): List<SeasonalEvent> =
+        SeasonalEventType.entries.map { type ->
+            SeasonalEvent(type = type, epochSec = seasonalEventEpochSec(year, type))
+        }
+
+    /**
+     * Returns the next 4 upcoming equinoxes and solstices (one of each) on or after
+     * [referenceDate] in [timezoneId], in chronological order. Keeping events whose local
+     * calendar date matches [referenceDate] ensures an equinox or solstice remains listed
+     * as "Today" for the full local day even after its exact UTC instant has passed.
+     */
+    fun upcomingSeasonalEvents(
+        referenceDate: LocalDate,
+        timezoneId: String,
+    ): List<SeasonalEvent> {
+        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val candidates = seasonalEventsForYear(referenceDate.year) + seasonalEventsForYear(referenceDate.year + 1)
+        return candidates
+            .asSequence()
+            .filter { event ->
+                val eventDate = Instant.ofEpochSecond(event.epochSec).atZone(zone).toLocalDate()
+                !eventDate.isBefore(referenceDate)
+            }
+            .take(4)
+            .toList()
+    }
+
+    /**
+     * Convenience overload computing [upcomingSeasonalEvents] from a UTC epoch second.
+     */
+    fun upcomingSeasonalEvents(
+        referenceEpochSec: Long,
+        timezoneId: String,
+    ): List<SeasonalEvent> {
+        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val refDate = Instant.ofEpochSecond(referenceEpochSec).atZone(zone).toLocalDate()
+        return upcomingSeasonalEvents(refDate, timezoneId)
+    }
+
+    /**
+     * Hemisphere-aware display name for an equinox or solstice.
+     */
+    fun seasonalEventDisplayName(
+        type: SeasonalEventType,
+        southernHemisphere: Boolean,
+    ): String = when (type) {
+        SeasonalEventType.MARCH_EQUINOX -> if (southernHemisphere) "Autumn equinox" else "Spring equinox"
+        SeasonalEventType.JUNE_SOLSTICE -> if (southernHemisphere) "Winter solstice" else "Summer solstice"
+        SeasonalEventType.SEPTEMBER_EQUINOX -> if (southernHemisphere) "Spring equinox" else "Autumn equinox"
+        SeasonalEventType.DECEMBER_SOLSTICE -> if (southernHemisphere) "Summer solstice" else "Winter solstice"
     }
 
     private const val EARTH_MEAN_RADIUS_KM = 6_371.0

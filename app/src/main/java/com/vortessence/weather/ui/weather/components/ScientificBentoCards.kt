@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -106,6 +108,7 @@ import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -1256,6 +1259,10 @@ private val BlueHourColor = Color(0xFF5AA9FF)
 private val CivilTwilightColor = Color(0xFF8C96D6)
 private val NauticalTwilightColor = Color(0xFF6B7BD4)
 private val AstroTwilightColor = Color(0xFF4F64C8)
+private val SpringEquinoxColor = Color(0xFF7FD99A)
+private val SummerSolsticeColor = Color(0xFFFFCA58)
+private val AutumnEquinoxColor = Color(0xFFE88A4B)
+private val WinterSolsticeColor = Color(0xFF78C2FF)
 
 /**
  * Reworked Sun & Moon panel featuring:
@@ -1263,7 +1270,7 @@ private val AstroTwilightColor = Color(0xFF4F64C8)
  * - Live solar elevation & next-milestone countdown
  * - Solar elevation arch over Civil / Nautical / Astronomical twilight bands with Golden & Blue highlights
  * - 4-column primary solar milestones (Sunrise, Solar noon, Sunset, Full dark)
- * - Collapsible detailed Golden/Blue hour (-4°..6° / -4°..-8°) and Civil/Nautical/Astro twilight tables (hidden by default)
+ * - Collapsible detailed Golden/Blue hour (-4°..6° / -4°..-8°), Civil/Nautical/Astro twilight tables, and upcoming equinoxes & solstices (hidden by default)
  * - Moon phase disc, live rise/set status, and 4-column lunar summary (Moonrise, Moonset, Lit, New/Full moon)
  */
 @Composable
@@ -1283,6 +1290,7 @@ fun SunMoonCard(
     use24HourOverride: Boolean? = null,
     localeOverride: Locale? = null,
     liveNowEpochSecOverride: Long? = null,
+    initialDetailsExpanded: Boolean = false,
 ) {
     val locale = localeOverride ?: LocalLocale.current.platformLocale
     val use24Hour = use24HourOverride ?: run {
@@ -1292,7 +1300,7 @@ fun SunMoonCard(
     val textMeasurer = rememberTextMeasurer()
 
     var showTomorrow by rememberSaveable { mutableStateOf(value = false) }
-    var detailsExpanded by rememberSaveable { mutableStateOf(value = false) }
+    var detailsExpanded by rememberSaveable { mutableStateOf(value = initialDetailsExpanded) }
     var moonDetailsExpanded by rememberSaveable { mutableStateOf(value = false) }
 
     // Reuse page-level lifecycle-aware clock when provided; otherwise run a local STARTED-scoped clock.
@@ -1366,6 +1374,14 @@ fun SunMoonCard(
 
     val activeSunMoon = (if (showTomorrow) tomorrowSunMoon else null) ?: todaySunMoon
     val hasCoords = latitude.isFinite() && longitude.isFinite()
+    val southernHemisphere = hasCoords && (latitude < 0.0)
+    val seasonalRefDay = remember(liveNowEpochSec, timezoneId) {
+        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.of("UTC"))
+        Instant.ofEpochSecond(liveNowEpochSec).atZone(zone).toLocalDate()
+    }
+    val seasonalEvents = remember(seasonalRefDay, timezoneId) {
+        MeteorologyMath.upcomingSeasonalEvents(seasonalRefDay, timezoneId)
+    }
 
     // Daylight + twilight focused time window with 5 round-hour X-axis ticks
     val chartWindow = remember(activeSunMoon, timezoneId) {
@@ -2107,6 +2123,61 @@ fun SunMoonCard(
                         contentColor = contentColor,
                         secondaryContentColor = secondaryContentColor,
                     )
+
+                    if (seasonalEvents.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = contentColor.copy(alpha = 0.10f))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Table 3: Upcoming Equinoxes & Solstices (hemisphere-aware)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Equinoxes & solstices",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = secondaryContentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Upcoming",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = secondaryContentColor,
+                                textAlign = TextAlign.End,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        seasonalEvents.forEachIndexed { index, event ->
+                            if (index > 0) Spacer(modifier = Modifier.height(10.dp))
+                            SeasonalEventRow(
+                                label = MeteorologyMath.seasonalEventDisplayName(
+                                    type = event.type,
+                                    southernHemisphere = southernHemisphere,
+                                ),
+                                countdownHint = TimeFormatHelper.formatDaysUntilRelative(
+                                    targetEpochSec = event.epochSec,
+                                    referenceDate = seasonalRefDay,
+                                    timezoneId = timezoneId,
+                                ),
+                                dotColor = seasonalEventDotColor(
+                                    type = event.type,
+                                    southernHemisphere = southernHemisphere,
+                                ),
+                                dateText = TimeFormatHelper.formatDateWithYearFromEpoch(
+                                    epochSec = event.epochSec,
+                                    timezoneId = timezoneId,
+                                    locale = locale,
+                                ),
+                                timeText = fmtTime(event.epochSec),
+                                contentColor = contentColor,
+                                secondaryContentColor = secondaryContentColor,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2116,19 +2187,26 @@ fun SunMoonCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { detailsExpanded = !detailsExpanded }
+                    .handPointer()
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (detailsExpanded) "Collapse solar details" else "Expand solar details",
+                    ) { detailsExpanded = !detailsExpanded }
                     .padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (detailsExpanded) "Less details" else "Golden/blue hour & twilights",
+                    text = if (detailsExpanded) "Less details" else "Twilights, golden hour & seasons",
                     style = MaterialTheme.typography.labelSmall,
                     color = secondaryContentColor.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(
                     imageVector = if (detailsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (detailsExpanded) "Collapse twilight details" else "Expand twilight details",
+                    contentDescription = null,
                     tint = secondaryContentColor.copy(alpha = 0.85f),
                     modifier = Modifier.size(16.dp),
                 )
@@ -2164,7 +2242,7 @@ fun SunMoonCard(
                     phaseFraction = displayMoonPhase,
                     darkMoonColor = contentColor.copy(alpha = 0.14f),
                     rimColor = contentColor.copy(alpha = 0.18f),
-                    southernHemisphere = hasCoords && (latitude < 0.0),
+                    southernHemisphere = southernHemisphere,
                     modifier = Modifier.size(54.dp),
                 )
                 Column(
@@ -2636,6 +2714,82 @@ private fun TwilightDetailRow(
     }
 }
 
+private fun seasonalEventDotColor(
+    type: MeteorologyMath.SeasonalEventType,
+    southernHemisphere: Boolean,
+): Color = when (type) {
+    MeteorologyMath.SeasonalEventType.MARCH_EQUINOX ->
+        if (southernHemisphere) AutumnEquinoxColor else SpringEquinoxColor
+    MeteorologyMath.SeasonalEventType.JUNE_SOLSTICE ->
+        if (southernHemisphere) WinterSolsticeColor else SummerSolsticeColor
+    MeteorologyMath.SeasonalEventType.SEPTEMBER_EQUINOX ->
+        if (southernHemisphere) SpringEquinoxColor else AutumnEquinoxColor
+    MeteorologyMath.SeasonalEventType.DECEMBER_SOLSTICE ->
+        if (southernHemisphere) SummerSolsticeColor else WinterSolsticeColor
+}
+
+@Composable
+private fun SeasonalEventRow(
+    label: String,
+    countdownHint: String,
+    dotColor: Color,
+    dateText: String,
+    timeText: String,
+    contentColor: Color,
+    secondaryContentColor: Color,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Canvas(modifier = Modifier.size(8.dp)) {
+                drawCircle(color = dotColor)
+            }
+            Column {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = countdownHint,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = secondaryContentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = dateText,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = timeText,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = secondaryContentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun MoonStatColumn(
     label: String,
@@ -2722,4 +2876,40 @@ private fun MoonPhaseDisc(
             }
         },
     )
+}
+
+@Preview(name = "Sun & Moon Expanded", showBackground = true, backgroundColor = 0xFF101A2C, widthDp = 390)
+@Composable
+private fun SunMoonCardExpandedPreview() {
+    val refNow = 1_797_163_200L // 2026-12-13 12:00 UTC
+    val sunrise = 1_797_145_800L
+    val sunset = 1_797_173_400L
+    val sunMoon = MeteorologyMath.buildSunMoonData(
+        nowEpochSec = refNow,
+        sunriseEpochSec = sunrise,
+        sunsetEpochSec = sunset,
+        daylightDurationSec = sunset - sunrise,
+        tomorrowDaylightDurationSec = sunset - sunrise - 90L,
+        latitude = 52.52,
+        longitude = 13.405,
+        timezoneId = "Europe/Berlin",
+    ) ?: return
+    com.vortessence.weather.ui.theme.WeatherTheme(darkTheme = true, dynamicColor = false) {
+        SunMoonCard(
+            sunMoon = sunMoon,
+            latitude = 52.52,
+            longitude = 13.405,
+            nowEpochSec = refNow,
+            timezoneId = "Europe/Berlin",
+            units = UnitPreferences(),
+            cardColor = Color(0xFF1A2842),
+            contentColor = Color(0xFFF2F6FC),
+            secondaryContentColor = Color(0xFFB3C3DA),
+            use24HourOverride = true,
+            localeOverride = Locale.US,
+            liveNowEpochSecOverride = refNow,
+            initialDetailsExpanded = true,
+            modifier = Modifier.padding(16.dp),
+        )
+    }
 }

@@ -32,7 +32,13 @@ The app retrieves weather, map, and alert data at runtime from third-party publi
 - **Radar basemap:** Powered by Esri (`Sources: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS User Community` — governed by Esri's terms of use; legacy unauthenticated [ArcGIS Online](https://www.arcgis.com/) canvas tiles, scheduled for retirement in December 2029 and planned to be replaced with an open basemap — see [AGENTS.md](AGENTS.md))
 
 ## Screenshots
-TO BE ADDED IN A LATER STAGE
+
+<p align="center">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.jpg" width="250"  alt="Screenshot 1"/>
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.jpg" width="250"  alt="Screenshot 2"/>
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.jpg" width="250"  alt="Screenshot 3"/>
+</p>
+
 
 ## Requirements
 - Android 11 (API 30) or newer
